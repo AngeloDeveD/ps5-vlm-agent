@@ -1,5 +1,5 @@
 @echo off
-title Qwen3-VL-4B llama-server (PS5 Agent)
+title Qwen3-VL-4B llama-server (ps5-vlm-agent)
 
 llama-server.exe ^
   -m models/Qwen3-VL-4B-Instruct-Q4_K_M.gguf ^

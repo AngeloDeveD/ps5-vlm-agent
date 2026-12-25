@@ -193,13 +193,15 @@ impl LlmClient {
         })
     }
 
-    /// Медленный контур «Сознание»: кадр + дневник мыслей -> живая мысль + обновление цели.
+    /// Медленный контур «Сознание»: кадр (+ опциональный чёткий кроп субтитров) + дневник мыслей ->
+    /// живая мысль + обновление цели.
     pub async fn query_consciousness(
         &self,
         persona_prompt: &str,
         diary: &[String],
         map_hint: Option<&str>,
         base64_jpeg: &str,
+        subtitles_base64_jpeg: Option<&str>,
     ) -> Result<ConsciousnessOutput> {
         let start = Instant::now();
 
@@ -218,9 +220,28 @@ impl LlmClient {
         if let Some(hint) = map_hint {
             user_text.push_str(&format!("\nПодсказка карты: {}\n", hint));
         }
+        if subtitles_base64_jpeg.is_some() {
+            user_text.push_str(
+                "\nВторое изображение — увеличенная полоса субтитров и звуковых меток внизу экрана.\n",
+            );
+        }
         user_text.push_str("\nПосмотри на экран и напиши МЫСЛЬ, ЦЕЛЬ и РЕЖИМ.");
 
-        let data_uri = format!("data:image/jpeg;base64,{}", base64_jpeg);
+        let mut parts = vec![ContentPart::ImageUrl {
+            image_url: ImageUrlObj {
+                url: format!("data:image/jpeg;base64,{}", base64_jpeg),
+            },
+        }];
+
+        if let Some(sub_b64) = subtitles_base64_jpeg {
+            parts.push(ContentPart::ImageUrl {
+                image_url: ImageUrlObj {
+                    url: format!("data:image/jpeg;base64,{}", sub_b64),
+                },
+            });
+        }
+
+        parts.push(ContentPart::Text { text: user_text });
 
         let body = ChatRequest {
             model: &self.cfg.model,
@@ -231,12 +252,7 @@ impl LlmClient {
                 },
                 Message {
                     role: "user",
-                    content: MessageContent::Parts(vec![
-                        ContentPart::ImageUrl {
-                            image_url: ImageUrlObj { url: data_uri },
-                        },
-                        ContentPart::Text { text: user_text },
-                    ]),
+                    content: MessageContent::Parts(parts),
                 },
             ],
             max_tokens: self.cfg.consciousness_max_tokens,
@@ -285,9 +301,17 @@ fn parse_consciousness_reply(raw: &str, latency: Duration) -> ConsciousnessOutpu
         let trimmed = line.trim();
         let upper = trimmed.to_uppercase();
         if upper.starts_with("МЫСЛЬ:") {
-            thought = trimmed.split_once(':').map(|x| x.1.trim()).unwrap_or("").to_string();
+            thought = trimmed
+                .split_once(':')
+                .map(|x| x.1.trim())
+                .unwrap_or("")
+                .to_string();
         } else if upper.starts_with("ЦЕЛЬ:") {
-            goal = trimmed.split_once(':').map(|x| x.1.trim()).unwrap_or("").to_string();
+            goal = trimmed
+                .split_once(':')
+                .map(|x| x.1.trim())
+                .unwrap_or("")
+                .to_string();
         } else if upper.starts_with("РЕЖИМ:") {
             let val = trimmed
                 .split_once(':')
@@ -306,9 +330,13 @@ fn parse_consciousness_reply(raw: &str, latency: Duration) -> ConsciousnessOutpu
         }
     }
 
-    // Фоллбэк, если 4B модель ответила свободным текстом без префиксов
     if thought.is_empty() {
-        thought = raw.lines().next().unwrap_or("Осматриваюсь вокруг.").trim().to_string();
+        thought = raw
+            .lines()
+            .next()
+            .unwrap_or("Осматриваюсь вокруг.")
+            .trim()
+            .to_string();
     }
     if goal.is_empty() {
         goal = "спокойно двигаться вперёд и осматривать окружение".to_string();

@@ -23,19 +23,24 @@ impl Default for VisionMode {
     }
 }
 
-/// Готовый кадр для отправки в VLM + компактный слепок яркости для детектора застревания.
+/// Готовый кадр для отправки в VLM + компактный слепок яркости для детектора застревания
+/// + опциональный чёткий кроп субтитров / SFX (режим для глухих) для контура «Сознание».
 pub struct PreparedFrame {
     pub base64_jpeg: String,
+    pub subtitles_base64_jpeg: Option<String>,
     pub luma_32x32: [u8; 1024],
     pub process_time: Duration,
     pub jpeg_bytes: usize,
 }
 
 /// Преобразует сырой RGBA-кадр в 336x336 JPEG+Base64 с «эффектом лупы» на миникарту и HUD.
+/// Если `include_subtitles == true` и в нижней полосе обнаружен контрастный текст субтитров,
+/// дополнительно вырезает эту полосу 1:1 без потери резкости.
 pub fn prepare_frame(
     raw: &RawFrame,
     cfg: &VisionConfig,
     mode: VisionMode,
+    include_subtitles: bool,
 ) -> Result<PreparedFrame> {
     let start = Instant::now();
 
@@ -43,7 +48,7 @@ pub fn prepare_frame(
         return Err(anyhow!("Пустой кадр (0x0)"));
     }
 
-    // Быстрое преобразование RGBA -> RGB за один проход без лишних аллокаций
+    // Быстрое преобразование RGBA -> RGB за один проход
     let pixel_count = (raw.width as usize) * (raw.height as usize);
     let mut rgb_buf = Vec::with_capacity(pixel_count * 3);
     for chunk in raw.rgba.chunks_exact(4) {
@@ -57,13 +62,13 @@ pub fn prepare_frame(
 
     let out_size = cfg.output_size.max(64);
 
-    let mut canvas = match mode {
+    let canvas = match mode {
         VisionMode::Standard => {
             // 1. Вырезаем миникарту и HUD из исходника 540p до сжатия
             let minimap_crop = crop_norm(&full_img, &cfg.minimap_crop);
             let hud_crop = crop_norm(&full_img, &cfg.hud_crop);
 
-            // 2. Быстро сжимаем основной кадр до 336x336 (Triangle даёт ~1-2 мс в release)
+            // 2. Быстро сжимаем основной кадр до 336x336
             let mut base = imageops::resize(&full_img, out_size, out_size, FilterType::Triangle);
 
             // 3. Вклеиваем «лупы» в верхние углы с тонкой контрастной рамкой
@@ -72,7 +77,8 @@ pub fn prepare_frame(
                 let mini_zoom = imageops::resize(&minimap_crop, inset, inset, FilterType::Triangle);
                 blit_with_border(&mut base, &mini_zoom, 0, 0, Rgb([0, 230, 140]));
 
-                let hud_zoom = imageops::resize(&hud_crop, inset, inset / 2, FilterType::Triangle);
+                let hud_zoom =
+                    imageops::resize(&hud_crop, inset, inset / 2, FilterType::Triangle);
                 let hud_x = out_size.saturating_sub(inset);
                 blit_with_border(&mut base, &hud_zoom, hud_x, 0, Rgb([255, 200, 40]));
             }
@@ -93,22 +99,36 @@ pub fn prepare_frame(
         }
     };
 
+    // Опциональный чёткий кроп полосы субтитров / SFX (режим для глухих) для «Сознания»
+    let subtitles_base64_jpeg = if include_subtitles && cfg.subtitles_enabled {
+        let sub_crop = crop_norm(&full_img, &cfg.subtitles_crop);
+        if estimate_luma_stddev(&sub_crop) >= cfg.subtitles_min_contrast {
+            let mut sub_buf = Vec::with_capacity(16 * 1024);
+            let mut sub_enc =
+                JpegEncoder::new_with_quality(&mut sub_buf, cfg.subtitles_jpeg_quality);
+            sub_enc.encode_image(&sub_crop)?;
+            Some(BASE64.encode(&sub_buf))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // Считаем 32x32 отпечаток яркости (luma) для failsafe-детектора застревания
     let luma_32x32 = compute_luma_fingerprint(&canvas);
 
-    // Кодируем в JPEG с заданным качеством
+    // Кодируем основной кадр в JPEG
     let mut jpeg_buf = Vec::with_capacity(24 * 1024);
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg_buf, cfg.jpeg_quality);
     encoder.encode_image(&canvas)?;
-
-    // Чтобы компилятор не ругался на неиспользуемую мутабельность в ветках
-    let _ = &mut canvas;
 
     let jpeg_bytes = jpeg_buf.len();
     let base64_jpeg = BASE64.encode(&jpeg_buf);
 
     Ok(PreparedFrame {
         base64_jpeg,
+        subtitles_base64_jpeg,
         luma_32x32,
         process_time: start.elapsed(),
         jpeg_bytes,
@@ -158,6 +178,42 @@ fn blit_with_border(dst: &mut RgbImage, src: &RgbImage, ox: u32, oy: u32, border
     }
 }
 
+/// Быстрая оценка стандартного отклонения яркости по сетке (шаг 4px) —
+/// помогает отсеивать пустую однотонную область субтитров без лишних токенов.
+fn estimate_luma_stddev(img: &RgbImage) -> f32 {
+    let w = img.width();
+    let h = img.height();
+    if w == 0 || h == 0 {
+        return 0.0;
+    }
+
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut count = 0u64;
+
+    let mut y = 0;
+    while y < h {
+        let mut x = 0;
+        while x < w {
+            let p = img.get_pixel(x, y);
+            let luma =
+                ((77u32 * p[0] as u32 + 150u32 * p[1] as u32 + 29u32 * p[2] as u32) >> 8) as f64;
+            sum += luma;
+            sum_sq += luma * luma;
+            count += 1;
+            x += 4;
+        }
+        y += 4;
+    }
+
+    if count == 0 {
+        return 0.0;
+    }
+    let mean = sum / (count as f64);
+    let var = (sum_sq / (count as f64) - mean * mean).max(0.0);
+    var.sqrt() as f32
+}
+
 /// Быстрая субдискретизация в 32x32 оттенков серого (BT.601 luma) для failsafe.
 fn compute_luma_fingerprint(img: &RgbImage) -> [u8; 1024] {
     let mut out = [0u8; 1024];
@@ -169,8 +225,8 @@ fn compute_luma_fingerprint(img: &RgbImage) -> [u8; 1024] {
         for gx in 0..32u32 {
             let sx = (gx * w) / 32;
             let p = img.get_pixel(sx, sy);
-            // Приближённая яркость: 0.299R + 0.587G + 0.114B
-            let luma = ((77u32 * p[0] as u32 + 150u32 * p[1] as u32 + 29u32 * p[2] as u32) >> 8) as u8;
+            let luma =
+                ((77u32 * p[0] as u32 + 150u32 * p[1] as u32 + 29u32 * p[2] as u32) >> 8) as u8;
             out[(gy * 32 + gx) as usize] = luma;
         }
     }

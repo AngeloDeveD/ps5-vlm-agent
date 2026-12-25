@@ -19,10 +19,7 @@ pub type FrameReceiver = watch::Receiver<Option<Arc<RawFrame>>>;
 
 /// Запускает фоновый поток захвата окна Chiaki-ng через Windows Graphics Capture API.
 /// Использует `tokio::sync::watch` — хранится только самый свежий кадр без очереди.
-pub fn spawn_capture(
-    cfg: CaptureConfig,
-    shutdown: Arc<AtomicBool>,
-) -> Result<FrameReceiver> {
+pub fn spawn_capture(cfg: CaptureConfig, shutdown: Arc<AtomicBool>) -> Result<FrameReceiver> {
     let (tx, rx) = watch::channel(None);
 
     #[cfg(windows)]
@@ -152,7 +149,10 @@ mod windows_impl {
         tx: watch::Sender<Option<Arc<RawFrame>>>,
         shutdown: Arc<AtomicBool>,
     ) -> Result<()> {
-        info!("Поиск окна с заголовком, содержащим \"{}\"...", cfg.window_title);
+        info!(
+            "Поиск окна с заголовком, содержащим \"{}\"...",
+            cfg.window_title
+        );
 
         let window = loop {
             if shutdown.load(Ordering::Relaxed) {

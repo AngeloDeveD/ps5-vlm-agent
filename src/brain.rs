@@ -144,7 +144,7 @@ pub async fn run_brain(
     Ok(())
 }
 
-/// Медленный контур «Сознание»: формирует внутренний монолог и высокоуровневую цель.
+/// Медленный контур «Сознание»: формирует внутренний монолог, читает субтитры/SFX и обновляет цель.
 async fn run_consciousness_loop(
     cfg: AppConfig,
     persona_prompt: String,
@@ -161,7 +161,7 @@ async fn run_consciousness_loop(
         let maybe_frame = frame_rx.borrow().clone();
         if let Some(raw_frame) = maybe_frame {
             let vision_mode = memory.read().await.vision_mode;
-            match prepare_frame(&raw_frame, &cfg.vision, vision_mode) {
+            match prepare_frame(&raw_frame, &cfg.vision, vision_mode, true) {
                 Ok(prepared) => {
                     let (diary_snapshot, map_hint) = {
                         let mem = memory.read().await;
@@ -171,12 +171,15 @@ async fn run_consciousness_loop(
                         )
                     };
 
+                    let has_subs = prepared.subtitles_base64_jpeg.is_some();
+
                     match llm
                         .query_consciousness(
                             &persona_prompt,
                             &diary_snapshot,
                             map_hint.as_deref(),
                             &prepared.base64_jpeg,
+                            prepared.subtitles_base64_jpeg.as_deref(),
                         )
                         .await
                     {
@@ -192,10 +195,11 @@ async fn run_consciousness_loop(
                             }
 
                             info!(
-                                "🧠 [СОЗНАНИЕ | {} мс | {:?}/{:?}]\n    Мысль: {}\n    Цель:  {}",
+                                "🧠 [СОЗНАНИЕ | {} мс | {:?}/{:?} | subs={}]\n    Мысль: {}\n    Цель:  {}",
                                 out.latency.as_millis(),
                                 mem.control_mode,
                                 mem.vision_mode,
+                                if has_subs { "on" } else { "off" },
                                 out.thought,
                                 out.goal
                             );
@@ -220,7 +224,7 @@ async fn run_consciousness_loop(
     }
 }
 
-/// Быстрый контур «Моторика»: кадр -> 1 токен действия (0..7) -> плавное нажатие на PS5.
+/// Быстрый контур «Моторика»: кадр -> 1 токен действия (0..7) -> плавное нажатие через ViGEmBus.
 async fn run_motor_loop(
     cfg: AppConfig,
     motor_prompt: String,
@@ -265,7 +269,8 @@ async fn run_motor_loop(
             )
         };
 
-        let prepared = match prepare_frame(&raw_frame, &cfg.vision, vision_mode) {
+        // Быстрому контуру субтитры не нужны — экономим время и токены
+        let prepared = match prepare_frame(&raw_frame, &cfg.vision, vision_mode, false) {
             Ok(p) => p,
             Err(e) => {
                 warn!("[МОТОРИКА] Ошибка обработки кадра: {:#}", e);
@@ -274,7 +279,6 @@ async fn run_motor_loop(
             }
         };
 
-        // Если сейчас идёт принудительный выход из тупика — не тратим GPU на LLM
         let now = Instant::now();
         let chosen_action = if let Some(override_act) = detector.active_override(now) {
             override_act
@@ -305,7 +309,6 @@ async fn run_motor_loop(
             }
         };
 
-        // Применяем макрос с мягкой интерполяцией стиков
         let target_pad = chosen_action.to_pad_state(control_mode);
         let blended = blend_pad_state(pad.current_state(), target_pad, 0.72);
         pad.set_state(blended);

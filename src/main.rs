@@ -1,6 +1,7 @@
 mod brain;
 mod capture;
 mod config;
+mod driver;
 mod failsafe;
 mod llm_client;
 mod macros;
@@ -10,6 +11,7 @@ mod vision;
 use crate::brain::{run_brain, LoadedPrompts};
 use crate::capture::spawn_capture;
 use crate::config::AppConfig;
+use crate::driver::ensure_vigem_driver;
 use crate::failsafe::EmergencyResetGuard;
 use crate::llm_client::LlmClient;
 use crate::ps5_pad::{create_pad_channel, run_pad_loop, run_pad_self_test};
@@ -26,18 +28,18 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "ps5-vlm-agent",
-    about = "Автономный ИИ-агент для PS5 (Rust + Qwen3-VL + Chiaki-ng + Ghostpad)"
+    about = "Автономный ИИ-агент для PS5 (Rust + Qwen3-VL + Chiaki-ng + ViGEmBus)"
 )]
 struct Cli {
     /// Путь к файлу конфигурации
     #[arg(short, long, default_value = "config.toml")]
     config: PathBuf,
 
-    /// Принудительный режим без отправки TCP-пакетов на PS5
+    /// Принудительный режим без отправки нажатий геймпада
     #[arg(long)]
     dry_run: bool,
 
-    /// Тест Шага 1: поочерёдно нажать кнопки в главном меню PS5 и выйти
+    /// Тест Шага 1: поочерёдно нажать кнопки через ViGEmBus в окне Chiaki-ng и выйти
     #[arg(long)]
     test_pad: bool,
 
@@ -59,33 +61,41 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut cfg = AppConfig::load(&cli.config)?;
     if cli.dry_run {
-        cfg.ps5.dry_run = true;
+        cfg.pad.dry_run = true;
     }
 
-    info!("Запуск ps5-vlm-agent | PS5={}:{} | LLM={}", cfg.ps5.host, cfg.ps5.port, cfg.llm.base_url);
+    info!(
+        "Запуск ps5-vlm-agent | backend={:?} | LLM={}",
+        cfg.pad.backend, cfg.llm.base_url
+    );
+
+    // Автопроверка драйвера ViGEmBus (кроме бенчмарка зрения, где геймпад не используется)
+    if !cli.bench_vision {
+        ensure_vigem_driver(&cfg.pad).await?;
+    }
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    let (pad_handle, pad_rx) = create_pad_channel(&cfg.ps5);
+    let (pad_handle, pad_rx) = create_pad_channel(&cfg.pad);
 
-    // RAII-защита: даже при панике пошлёт нулевой пакет на PS5
+    // RAII-защита: при завершении/панике сбросит кнопки геймпада в нейтраль
     let _emergency_guard = EmergencyResetGuard::new(pad_handle.clone());
 
-    // Перехват Ctrl+C для корректного сброса всех кнопок геймпада
+    // Перехват Ctrl+C для корректного сброса кнопок и отключения виртуального контроллера
     {
         let shutdown_sig = shutdown.clone();
         let pad_sig = pad_handle.clone();
         tokio::spawn(async move {
             if tokio::signal::ctrl_c().await.is_ok() {
-                warn!("Получен Ctrl+C — останавливаю агента и сбрасываю геймпад PS5...");
+                warn!("Получен Ctrl+C — останавливаю агента и отключаю виртуальный геймпад...");
                 pad_sig.release_all();
                 shutdown_sig.store(true, Ordering::SeqCst);
             }
         });
     }
 
-    // Режим тестирования Шага 1 (проверка Ghostpad TCP)
+    // Режим тестирования Шага 1 (проверка ViGEmBus -> Chiaki-ng -> PS5)
     if cli.test_pad {
-        let pad_task = tokio::spawn(run_pad_loop(cfg.ps5.clone(), pad_rx, shutdown.clone()));
+        let pad_task = tokio::spawn(run_pad_loop(cfg.pad.clone(), pad_rx, shutdown.clone()));
         tokio::time::sleep(Duration::from_millis(600)).await;
         run_pad_self_test(pad_handle.clone()).await;
         shutdown.store(true, Ordering::SeqCst);
@@ -104,7 +114,7 @@ async fn main() -> Result<()> {
 
         while collected < 30 && !shutdown.load(Ordering::Relaxed) {
             if let Some(raw) = frame_rx.borrow().clone() {
-                match prepare_frame(&raw, &cfg.vision, VisionMode::Standard) {
+                match prepare_frame(&raw, &cfg.vision, VisionMode::Standard, false) {
                     Ok(prep) => {
                         let ms = prep.process_time.as_secs_f64() * 1000.0;
                         total_ms += ms;
@@ -121,17 +131,20 @@ async fn main() -> Result<()> {
         }
 
         if collected > 0 {
-            info!("Среднее время vision-пайплайна: {:.2} мс", total_ms / collected as f64);
+            info!(
+                "Среднее время vision-пайплайна: {:.2} мс",
+                total_ms / collected as f64
+            );
         }
         shutdown.store(true, Ordering::SeqCst);
         return Ok(());
     }
 
-    // Полный запуск агента (Этапы 3–4)
+    // Полный запуск агента
     let prompts = LoadedPrompts::load(&cfg)?;
     let llm = LlmClient::new(cfg.llm.clone())?;
 
-    let pad_task = tokio::spawn(run_pad_loop(cfg.ps5.clone(), pad_rx, shutdown.clone()));
+    let pad_task = tokio::spawn(run_pad_loop(cfg.pad.clone(), pad_rx, shutdown.clone()));
 
     let brain_result = run_brain(
         cfg,
@@ -146,6 +159,9 @@ async fn main() -> Result<()> {
     shutdown.store(true, Ordering::SeqCst);
     pad_handle.release_all();
 
-    let _ = pad_task.await;
+    if let Ok(Err(e)) = pad_task.await {
+        error!("Фоновый цикл геймпада завершился с ошибкой: {:#}", e);
+    }
+
     brain_result
 }

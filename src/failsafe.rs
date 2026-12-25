@@ -36,7 +36,6 @@ impl StagnationDetector {
                     MacroAction::UnstuckReverseRight
                 });
             } else {
-                // Манёвр завершён — меняем сторону разворота на следующий раз
                 self.unstuck_until = None;
                 self.stuck_since = None;
                 self.turn_left_next = !self.turn_left_next;
@@ -47,7 +46,6 @@ impl StagnationDetector {
     }
 
     /// Обновляет детектор свежим 32x32 слепком кадра и выбранным действием.
-    /// Возвращает `Some(MacroAction)` если сработал анти-застреватель.
     pub fn update(
         &mut self,
         luma: &[u8; 1024],
@@ -93,7 +91,7 @@ fn mean_abs_diff(a: &[u8; 1024], b: &[u8; 1024]) -> f32 {
     (sum as f32) / 1024.0
 }
 
-/// RAII-защитник: при панике или завершении программы гарантированно сбрасывает кнопки PS5 в 0.
+/// RAII-защитник: при панике или завершении программы сбрасывает геймпад в нейтраль.
 pub struct EmergencyResetGuard {
     pad: PadHandle,
 }

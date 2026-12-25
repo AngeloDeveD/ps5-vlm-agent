@@ -67,7 +67,7 @@ impl MacroAction {
         )
     }
 
-    /// Переводит код макроса и текущий режим (`OnFoot` / `InVehicle`) в состояние DualSense.
+    /// Переводит код макроса и текущий режим (`OnFoot` / `InVehicle`) в состояние геймпада.
     pub fn to_pad_state(&self, mode: ControlMode) -> PadState {
         let mut s = PadState::neutral();
         match (self, mode) {
@@ -123,13 +123,13 @@ impl MacroAction {
                 s
             }
 
-            // 5: Взаимодействие (сесть/выйти из машины — Треугольник)
+            // 5: Взаимодействие (сесть/выйти из машины — Треугольник / Y)
             (Self::Interact, _) => {
                 s.buttons |= buttons::TRIANGLE;
                 s
             }
 
-            // 6: Бег (Крестик + стик вперёд) / Полный газ в авто
+            // 6: Бег (Крестик / A + стик вперёд) / Полный газ в авто
             (Self::Sprint, ControlMode::OnFoot) => {
                 s.ly = 0;
                 s.buttons |= buttons::CROSS;
@@ -189,10 +189,11 @@ impl fmt::Display for MacroAction {
 pub fn blend_pad_state(current: PadState, target: PadState, alpha: f32) -> PadState {
     let a = alpha.clamp(0.0, 1.0);
     let lerp = |c: u8, t: u8| -> u8 {
-        ((c as f32) + ((t as f32) - (c as f32)) * a).round().clamp(0.0, 255.0) as u8
+        ((c as f32) + ((t as f32) - (c as f32)) * a)
+            .round()
+            .clamp(0.0, 255.0) as u8
     };
 
-    // Если цель — полный нейтрал, сбрасываем мгновенно без инерции
     if target == PadState::neutral() {
         return target;
     }
