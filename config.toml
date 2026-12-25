@@ -1,0 +1,70 @@
+[ps5]
+# Статический IP PS5 в локальной сети
+host = "192.168.1.50"
+# Порт GPAD TCP-сервера в Ghostpad (по умолчанию 6967)
+port = 6967
+# Частота отправки пакетов состояния геймпада (Гц)
+tick_hz = 60
+# Пауза перед переподключением при разрыве TCP (мс)
+reconnect_delay_ms = 1000
+# Если true — пакеты не отправляются на консоль (режим отладки)
+dry_run = false
+
+[capture]
+# Подстрока заголовка окна Chiaki-ng
+window_title = "Chiaki"
+# Ограничение частоты копирования кадров с GPU на CPU (FPS)
+max_capture_fps = 30
+
+[vision]
+# Итоговый квадратный размер кадра для Qwen3-VL (336x336 оптимально по токенам)
+output_size = 336
+# Качество JPEG (65..80 — баланс скорости и чёткости)
+jpeg_quality = 70
+# Размер вклеиваемых «луп» интерфейса в верхних углах (px)
+inset_size = 96
+# Нормализованные координаты [0.0 .. 1.0] миникарты (левый нижний угол в GTA)
+[vision.minimap_crop]
+x = 0.015
+y = 0.72
+w = 0.19
+h = 0.25
+
+# Нормализованные координаты [0.0 .. 1.0] звёзд розыска / HUD (правый верхний угол)
+[vision.hud_crop]
+x = 0.78
+y = 0.02
+w = 0.20
+h = 0.16
+
+[llm]
+# Адрес локального llama-server
+base_url = "http://127.0.0.1:8080"
+model = "Qwen3-VL-4B-Instruct"
+# Целевая частота контура «Моторика» (Гц)
+motor_fps = 15
+# Интервал обновления контура «Сознание» (мс)
+consciousness_interval_ms = 2500
+# Таймауты HTTP-запросов (мс)
+motor_timeout_ms = 2500
+consciousness_timeout_ms = 10000
+# Параметры сэмплирования
+motor_temperature = 0.15
+consciousness_temperature = 0.7
+motor_max_tokens = 1
+consciousness_max_tokens = 140
+
+[prompts]
+persona_path = "prompts/persona_ru.txt"
+motor_skill_path = "prompts/motor_skill.txt"
+map_points_path = "data/map_points.json"
+
+[failsafe]
+# Сколько секунд картинка должна не меняться при движении вперёд до срабатывания анти-застревания
+stagnation_threshold_sec = 2.0
+# Порог средней разницы яркости пикселей (0..255). Ниже — считаем, что персонаж упёрся в стену
+pixel_diff_threshold = 4.5
+# Длительность принудительного отъезда назад + разворота (мс)
+unstuck_duration_ms = 900
+# Максимальный «возраст» кадра, после которого геймпад сбрасывается в нейтраль (мс)
+frame_stale_timeout_ms = 1500

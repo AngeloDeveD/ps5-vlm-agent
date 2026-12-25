@@ -1,0 +1,26 @@
+[
+  {
+    "id": "vice_beach_boardwalk",
+    "name": "Набережная Vice Beach",
+    "category": "landmark",
+    "x": 1240.0,
+    "y": -420.0,
+    "description": "Открытый пляж, променад и много машин вдоль берега."
+  },
+  {
+    "id": "downtown_plaza",
+    "name": "Центральная площадь",
+    "category": "poi",
+    "x": 310.0,
+    "y": 150.0,
+    "description": "Плотный трафик, небоскрёбы и оживлённые перекрёстки."
+  },
+  {
+    "id": "grassrivers_overlook",
+    "name": "Смотровая у болот",
+    "category": "wildlife",
+    "x": -980.0,
+    "y": 640.0,
+    "description": "Природная зона для наблюдения за дикой фауной в режиме охоты."
+  }
+]
