@@ -4,11 +4,11 @@ use std::io::Write as StdWrite;
 use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, info, warn};
 
 /// Внутренние битовые маски кнопок PlayStation (используются в макросах;
 /// при отправке через ViGEmBus автоматически маппятся в XInput для Chiaki-ng).
@@ -39,7 +39,7 @@ pub const STICK_CENTER: u8 = 128;
 /// - `lx`, `rx`: `0` = влево, `128` = центр, `255` = вправо
 /// - `ly`, `ry`: `0` = вверх (вперёд), `128` = центр, `255` = вниз (назад)
 /// - `l2`, `r2`: `0..=255`
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PadState {
     pub buttons: u32,
     pub lx: u8,
@@ -87,10 +87,26 @@ impl PadState {
     }
 }
 
+/// Enforced on the sender thread even if inference or the async runtime stalls.
+#[derive(Clone, Copy)]
+pub struct Lease {
+    state: PadState,
+    expires: Instant,
+}
+impl Lease {
+    pub fn read(&self) -> PadState {
+        if Instant::now() >= self.expires {
+            PadState::neutral()
+        } else {
+            self.state
+        }
+    }
+}
+
 /// Потокобезопасный хендл для обновления состояния виртуального геймпада.
 #[derive(Clone)]
 pub struct PadHandle {
-    tx: watch::Sender<PadState>,
+    tx: watch::Sender<Lease>,
     backend: PadBackend,
     ghostpad_addr: String,
     dry_run: bool,
@@ -98,15 +114,21 @@ pub struct PadHandle {
 
 impl PadHandle {
     pub fn set_state(&self, state: PadState) {
-        let _ = self.tx.send(state);
+        self.set_for(state, Duration::from_millis(400));
+    }
+    pub fn set_for(&self, state: PadState, ttl: Duration) {
+        self.tx.send_replace(Lease {
+            state,
+            expires: Instant::now() + ttl.min(Duration::from_millis(400)),
+        });
     }
 
     pub fn release_all(&self) {
-        let _ = self.tx.send(PadState::neutral());
+        self.set_for(PadState::neutral(), Duration::ZERO);
     }
 
     pub fn current_state(&self) -> PadState {
-        *self.tx.borrow()
+        self.tx.borrow().read()
     }
 
     /// Аварийный сброс кнопок при панике/выходе (вызывается из `Drop`).
@@ -130,9 +152,12 @@ impl PadHandle {
     }
 }
 
-/// Создаёт пару `(PadHandle, watch::Receiver<PadState>)`.
-pub fn create_pad_channel(cfg: &PadConfig) -> (PadHandle, watch::Receiver<PadState>) {
-    let (tx, rx) = watch::channel(PadState::neutral());
+/// Создаёт пару `(PadHandle, watch::Receiver<Lease>)`.
+pub fn create_pad_channel(cfg: &PadConfig) -> (PadHandle, watch::Receiver<Lease>) {
+    let (tx, rx) = watch::channel(Lease {
+        state: PadState::neutral(),
+        expires: Instant::now(),
+    });
     let handle = PadHandle {
         tx,
         backend: cfg.backend,
@@ -145,7 +170,7 @@ pub fn create_pad_channel(cfg: &PadConfig) -> (PadHandle, watch::Receiver<PadSta
 /// Единая точка запуска фонового цикла контроллера (`ViGEmBus` по умолчанию или `Ghostpad` TCP).
 pub async fn run_pad_loop(
     cfg: PadConfig,
-    rx: watch::Receiver<PadState>,
+    rx: watch::Receiver<Lease>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     if cfg.dry_run {
@@ -160,7 +185,7 @@ pub async fn run_pad_loop(
 
 async fn run_dry_run_loop(
     cfg: PadConfig,
-    rx: watch::Receiver<PadState>,
+    rx: watch::Receiver<Lease>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let tick_ms = (1000 / cfg.tick_hz.max(1)).max(1);
@@ -174,7 +199,7 @@ async fn run_dry_run_loop(
     let mut last = PadState::neutral();
     while !shutdown.load(Ordering::Relaxed) {
         ticker.tick().await;
-        let state = *rx.borrow();
+        let state = rx.borrow().read();
         if state != last {
             debug!(?state, "[DRY-RUN] Состояние виртуального контроллера");
             last = state;
@@ -188,7 +213,7 @@ async fn run_dry_run_loop(
 /// Запускается в выделенном OS-потоке (`spawn_blocking`), чтобы безопасно владеть WinAPI HANDLE.
 async fn run_vigem_loop(
     cfg: PadConfig,
-    rx: watch::Receiver<PadState>,
+    rx: watch::Receiver<Lease>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     #[cfg(windows)]
@@ -304,9 +329,28 @@ mod vigem_windows {
         }
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct XInput {
+        seq: u32,
+        buttons: u16,
+        l: u8,
+        r: u8,
+        sticks: [i16; 4],
+    }
+    #[link(name = "xinput")]
+    extern "system" {
+        fn XInputGetState(slot: u32, state: *mut XInput) -> u32;
+    }
+    fn read(slot: u32) -> Option<XInput> {
+        let mut state = XInput::default();
+        // XInput writes the fixed 16-byte XINPUT_STATE structure synchronously.
+        (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state)
+    }
+
     pub fn run_blocking(
         cfg: PadConfig,
-        rx: watch::Receiver<PadState>,
+        rx: watch::Receiver<Lease>,
         shutdown: Arc<AtomicBool>,
     ) -> Result<()> {
         let client = Client::connect().map_err(|e| {
@@ -316,13 +360,20 @@ mod vigem_windows {
             )
         })?;
 
+        let physical: Vec<_> = (0..4).filter(|i| read(*i).is_some()).collect();
         let mut target = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
-        target
-            .plugin()
-            .map_err(|e| anyhow!("Не удалось подключить виртуальный контроллер ViGEm: {:?}", e))?;
-        target
-            .wait_ready()
-            .map_err(|e| anyhow!("Виртуальный контроллер ViGEm не перешёл в статус ready: {:?}", e))?;
+        target.plugin().map_err(|e| {
+            anyhow!(
+                "Не удалось подключить виртуальный контроллер ViGEm: {:?}",
+                e
+            )
+        })?;
+        target.wait_ready().map_err(|e| {
+            anyhow!(
+                "Виртуальный контроллер ViGEm не перешёл в статус ready: {:?}",
+                e
+            )
+        })?;
 
         info!(
             "ViGEmBus готов: подключён виртуальный геймпад (Xbox 360 -> Chiaki-ng -> PS5, {} Гц).",
@@ -333,10 +384,20 @@ mod vigem_windows {
         let tick_duration = Duration::from_secs_f64(1.0 / (cfg.tick_hz.max(1) as f64));
 
         while !shutdown.load(Ordering::Relaxed) {
-            let state = *rx.borrow();
+            if physical.iter().filter_map(|i| read(*i)).any(|v| {
+                v.buttons != 0
+                    || v.l > 35
+                    || v.r > 35
+                    || v.sticks.iter().any(|x| x.unsigned_abs() > 9000)
+            }) {
+                let _ = target.update(&XGamepad::default());
+                let _ = target.unplug();
+                anyhow::bail!("Ручной ввод XInput. Управление возвращено игроку");
+            }
+            let state = rx.borrow().read();
             let report = pad_state_to_xgamepad(state);
             if let Err(e) = target.update(&report) {
-                error!("Ошибка отправки состояния в ViGEmBus: {:?}", e);
+                anyhow::bail!("Ошибка отправки состояния в ViGEmBus: {:?}", e);
             }
             std::thread::sleep(tick_duration);
         }
@@ -359,7 +420,7 @@ mod vigem_windows {
 /// Запасной бэкенд: прямая отправка 16-байтных пакетов GPAD по TCP на взломанную PS5.
 async fn run_ghostpad_loop(
     cfg: PadConfig,
-    rx: watch::Receiver<PadState>,
+    rx: watch::Receiver<Lease>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<()> {
     let addr = format!("{}:{}", cfg.ghostpad_host, cfg.ghostpad_port);
@@ -394,7 +455,7 @@ async fn run_ghostpad_loop(
         }
 
         ticker.tick().await;
-        let state = *rx.borrow();
+        let state = rx.borrow().read();
         let packet = state.to_gpad_packet();
 
         if let Some(ref mut s) = stream {
@@ -426,32 +487,50 @@ pub async fn run_pad_self_test(pad: PadHandle) {
     let steps: &[(&str, PadState, u64)] = &[
         (
             "D-Pad ВПРАВО",
-            PadState { buttons: buttons::RIGHT, ..PadState::neutral() },
+            PadState {
+                buttons: buttons::RIGHT,
+                ..PadState::neutral()
+            },
             220,
         ),
         (
             "D-Pad ВПРАВО (ещё раз)",
-            PadState { buttons: buttons::RIGHT, ..PadState::neutral() },
+            PadState {
+                buttons: buttons::RIGHT,
+                ..PadState::neutral()
+            },
             220,
         ),
         (
             "D-Pad ВЛЕВО",
-            PadState { buttons: buttons::LEFT, ..PadState::neutral() },
+            PadState {
+                buttons: buttons::LEFT,
+                ..PadState::neutral()
+            },
             220,
         ),
         (
             "D-Pad ВЛЕВО (возврат)",
-            PadState { buttons: buttons::LEFT, ..PadState::neutral() },
+            PadState {
+                buttons: buttons::LEFT,
+                ..PadState::neutral()
+            },
             220,
         ),
         (
             "Левый стик ВПРАВО (LX=230)",
-            PadState { lx: 230, ..PadState::neutral() },
+            PadState {
+                lx: 230,
+                ..PadState::neutral()
+            },
             350,
         ),
         (
             "Левый стик ВЛЕВО (LX=25)",
-            PadState { lx: 25, ..PadState::neutral() },
+            PadState {
+                lx: 25,
+                ..PadState::neutral()
+            },
             350,
         ),
     ];

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+<defs><linearGradient id="p" x2=".85" y2="1"><stop stop-color="#ff95b8"/><stop offset="1" stop-color="#eb397f"/></linearGradient>
+<path id="petal" d="M64 64 C46 51 36 34 49 16 Q53 11 59 10 L64 19 69 10 Q76 11 81 19 C90 36 82 51 64 64Z"/></defs>
+<rect width="128" height="128" rx="34" fill="url(#p)"/>
+<g fill="white"><use href="#petal"/><use href="#petal" transform="rotate(72 64 64)"/><use href="#petal" transform="rotate(144 64 64)"/><use href="#petal" transform="rotate(216 64 64)"/><use href="#petal" transform="rotate(288 64 64)"/></g>
+<circle cx="64" cy="64" r="14" fill="#f54f90"/><path d="M57 64h14M64 57v14" stroke="white" stroke-width="4" stroke-linecap="round"/></svg>

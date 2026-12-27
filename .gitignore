@@ -1,1 +1,12 @@
 /target
+/node_modules
+/dist
+/src-tauri/gen
+/models
+/drivers
+*.gguf
+*.db*
+*.sqlite*
+/artifacts
+*.log
+.env

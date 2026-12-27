@@ -1,352 +1,162 @@
-use crate::config::LlmConfig;
-use crate::macros::{ControlMode, MacroAction};
-use crate::vision::VisionMode;
-use anyhow::{anyhow, Context, Result};
-use reqwest::Client;
+use crate::{
+    config::LlmConfig,
+    controls::{Profile, Step},
+};
+use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use serde_json::{json, Value};
+use std::time::Duration;
 
-/// Клиент HTTP Keep-Alive для локального `llama-server` (OpenAI-совместимый API + GBNF).
-#[derive(Clone)]
-pub struct LlmClient {
-    http: Client,
-    cfg: LlmConfig,
-    endpoint: String,
-}
-
-#[derive(Serialize)]
-struct ChatRequest<'a> {
-    model: &'a str,
-    messages: Vec<Message<'a>>,
-    max_tokens: u32,
-    temperature: f32,
-    /// Расширение llama-server: переиспользование KV-кэша системного промпта
-    cache_prompt: bool,
-    /// Расширение llama-server: жёсткая GBNF-грамматика на уровне сэмплера
-    #[serde(skip_serializing_if = "Option::is_none")]
-    grammar: Option<&'a str>,
-}
-
-#[derive(Serialize)]
-struct Message<'a> {
-    role: &'a str,
-    content: MessageContent<'a>,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum MessageContent<'a> {
-    Text(&'a str),
-    Parts(Vec<ContentPart>),
-}
-
-#[derive(Serialize)]
-#[serde(tag = "type")]
-enum ContentPart {
-    #[serde(rename = "text")]
-    Text { text: String },
-    #[serde(rename = "image_url")]
-    ImageUrl { image_url: ImageUrlObj },
-}
-
-#[derive(Serialize)]
-struct ImageUrlObj {
-    url: String,
-}
-
-#[derive(Deserialize)]
-struct ChatResponse {
-    choices: Vec<ChatChoice>,
-}
-
-#[derive(Deserialize)]
-struct ChatChoice {
-    message: ChatChoiceMessage,
-}
-
-#[derive(Deserialize)]
-struct ChatChoiceMessage {
-    content: String,
-}
-
-pub struct MotorDecision {
-    pub action: MacroAction,
-    pub latency: Duration,
-    pub raw_token: String,
-}
-
-pub struct ConsciousnessOutput {
-    pub thought: String,
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Observation {
+    pub scene: String,
     pub goal: String,
-    pub control_mode: Option<ControlMode>,
-    pub vision_mode: Option<VisionMode>,
-    pub latency: Duration,
+    pub reason: String,
+    pub result: String,
+    pub done: bool,
+    pub target: Option<[f32; 2]>,
+    pub steps: Vec<Step>,
+    pub learned: Vec<Binding>,
+}
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Binding {
+    pub name: String,
+    pub button: String,
+    pub confidence: f32,
 }
 
-const MOTOR_GBNF_GRAMMAR: &str = "root ::= [0-7]";
-
-impl LlmClient {
+pub fn parse(text: &str) -> Result<Observation> {
+    let o: Observation = serde_json::from_str(text.trim()).context("Неполный ответ модели")?;
+    ensure!(
+        !o.goal.trim().is_empty()
+            && !o.scene.trim().is_empty()
+            && o.steps.len() <= 4
+            && o.learned.len() <= 12,
+        "Неверный план"
+    );
+    if let Some(xy) = o.target {
+        ensure!(
+            xy.iter().all(|v| (0.0..=1.0).contains(v)),
+            "Объект за экраном"
+        )
+    }
+    Ok(o)
+}
+pub struct Client {
+    pub http: reqwest::Client,
+    pub cfg: LlmConfig,
+}
+impl Client {
     pub fn new(cfg: LlmConfig) -> Result<Self> {
-        let http = Client::builder()
-            .pool_max_idle_per_host(4)
-            .tcp_nodelay(true)
-            .build()
-            .context("Не удалось инициализировать HTTP-клиент reqwest")?;
-
-        let endpoint = format!(
-            "{}/v1/chat/completions",
-            cfg.base_url.trim_end_matches('/')
+        let url = reqwest::Url::parse(&cfg.base_url)?;
+        ensure!(
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                && url.scheme() == "http",
+            "Только локальный сервер"
         );
-
         Ok(Self {
-            http,
             cfg,
-            endpoint,
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
         })
     }
-
-    /// Быстрый контур «Моторика»: кадр + цель + 3 последних действия -> ровно 1 токен `[0-7]`.
-    pub async fn query_motor(
-        &self,
-        system_prompt: &str,
-        current_goal: &str,
-        last_actions: &[MacroAction],
-        base64_jpeg: &str,
-    ) -> Result<MotorDecision> {
-        let start = Instant::now();
-
-        let actions_str = if last_actions.is_empty() {
-            "нет".to_string()
-        } else {
-            last_actions
-                .iter()
-                .map(|a| a.code_str())
-                .collect::<Vec<_>>()
-                .join(" -> ")
-        };
-
-        let user_text = format!(
-            "Текущая цель: {}\nПоследние действия: {}\nВыбери 1 цифру (0-7):",
-            current_goal, actions_str
-        );
-
-        let data_uri = format!("data:image/jpeg;base64,{}", base64_jpeg);
-
-        let body = ChatRequest {
-            model: &self.cfg.model,
-            messages: vec![
-                Message {
-                    role: "system",
-                    content: MessageContent::Text(system_prompt),
-                },
-                Message {
-                    role: "user",
-                    content: MessageContent::Parts(vec![
-                        ContentPart::ImageUrl {
-                            image_url: ImageUrlObj { url: data_uri },
-                        },
-                        ContentPart::Text { text: user_text },
-                    ]),
-                },
-            ],
-            max_tokens: self.cfg.motor_max_tokens,
-            temperature: self.cfg.motor_temperature,
-            cache_prompt: true,
-            grammar: Some(MOTOR_GBNF_GRAMMAR),
-        };
-
-        let resp = self
-            .http
-            .post(&self.endpoint)
-            .timeout(Duration::from_millis(self.cfg.motor_timeout_ms))
-            .json(&body)
+    pub async fn ready(&self) -> bool {
+        self.http
+            .get(format!("{}/health", self.cfg.base_url))
+            .timeout(Duration::from_secs(2))
             .send()
             .await
-            .context("Ошибка HTTP-запроса контура Моторики к llama-server")?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("llama-server вернул {}: {}", status, err_text));
-        }
-
-        let parsed: ChatResponse = resp
-            .json()
-            .await
-            .context("Некорректный JSON-ответ от llama-server (Моторика)")?;
-
-        let raw = parsed
-            .choices
-            .first()
-            .map(|c| c.message.content.trim().to_string())
-            .unwrap_or_default();
-
-        let action = raw
-            .chars()
-            .find_map(MacroAction::from_digit)
-            .unwrap_or(MacroAction::Idle);
-
-        Ok(MotorDecision {
-            action,
-            latency: start.elapsed(),
-            raw_token: raw,
-        })
+            .is_ok_and(|r| r.status().is_success())
     }
-
-    /// Медленный контур «Сознание»: кадр (+ опциональный чёткий кроп субтитров) + дневник мыслей ->
-    /// живая мысль + обновление цели.
-    pub async fn query_consciousness(
+    pub async fn plan(
         &self,
-        persona_prompt: &str,
-        diary: &[String],
-        map_hint: Option<&str>,
-        base64_jpeg: &str,
-        subtitles_base64_jpeg: Option<&str>,
-    ) -> Result<ConsciousnessOutput> {
-        let start = Instant::now();
-
-        let diary_block = if diary.is_empty() {
-            "Дневник пока пуст — ты только начал сессию.".to_string()
-        } else {
-            diary
-                .iter()
-                .enumerate()
-                .map(|(i, line)| format!("{}. {}", i + 1, line))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-
-        let mut user_text = format!("Твои последние мысли:\n{}\n", diary_block);
-        if let Some(hint) = map_hint {
-            user_text.push_str(&format!("\nПодсказка карты: {}\n", hint));
+        prompt: String,
+        frame: &str,
+        subtitle: Option<&str>,
+        profile: &Profile,
+    ) -> Result<Observation> {
+        let mut parts = vec![
+            json!({"type":"text","text":format!("{}\nКнопки: {}",prompt,serde_json::to_string(profile)?)}),
+        ];
+        for b64 in std::iter::once(frame).chain(subtitle) {
+            parts.push(json!({"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{b64}")}}));
         }
-        if subtitles_base64_jpeg.is_some() {
-            user_text.push_str(
-                "\nВторое изображение — увеличенная полоса субтитров и звуковых меток внизу экрана.\n",
-            );
-        }
-        user_text.push_str("\nПосмотри на экран и напиши МЫСЛЬ, ЦЕЛЬ и РЕЖИМ.");
-
-        let mut parts = vec![ContentPart::ImageUrl {
-            image_url: ImageUrlObj {
-                url: format!("data:image/jpeg;base64,{}", base64_jpeg),
-            },
-        }];
-
-        if let Some(sub_b64) = subtitles_base64_jpeg {
-            parts.push(ContentPart::ImageUrl {
-                image_url: ImageUrlObj {
-                    url: format!("data:image/jpeg;base64,{}", sub_b64),
-                },
-            });
-        }
-
-        parts.push(ContentPart::Text { text: user_text });
-
-        let body = ChatRequest {
-            model: &self.cfg.model,
-            messages: vec![
-                Message {
-                    role: "system",
-                    content: MessageContent::Text(persona_prompt),
-                },
-                Message {
-                    role: "user",
-                    content: MessageContent::Parts(parts),
-                },
-            ],
-            max_tokens: self.cfg.consciousness_max_tokens,
-            temperature: self.cfg.consciousness_temperature,
-            cache_prompt: true,
-            grammar: None,
-        };
-
-        let resp = self
+        let body = json!({"model":self.cfg.model,"messages":[{"role":"system","content":include_str!("../prompts/player.txt")},{"role":"user","content":parts}],
+ "response_format":{"type":"json_object"},"temperature":0.2,"max_tokens":384,"cache_prompt":true});
+        let answer: Value = self
             .http
-            .post(&self.endpoint)
+            .post(format!("{}/v1/chat/completions", self.cfg.base_url))
             .timeout(Duration::from_millis(self.cfg.consciousness_timeout_ms))
             .json(&body)
             .send()
-            .await
-            .context("Ошибка HTTP-запроса контура Сознания к llama-server")?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let err_text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("llama-server вернул {}: {}", status, err_text));
-        }
-
-        let parsed: ChatResponse = resp
+            .await?
+            .error_for_status()?
             .json()
-            .await
-            .context("Некорректный JSON-ответ от llama-server (Сознание)")?;
-
-        let content = parsed
-            .choices
-            .first()
-            .map(|c| c.message.content.trim().to_string())
-            .unwrap_or_default();
-
-        Ok(parse_consciousness_reply(&content, start.elapsed()))
+            .await?;
+        decode(&answer)
     }
 }
-
-fn parse_consciousness_reply(raw: &str, latency: Duration) -> ConsciousnessOutput {
-    let mut thought = String::new();
-    let mut goal = String::new();
-    let mut control_mode = None;
-    let mut vision_mode = None;
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        let upper = trimmed.to_uppercase();
-        if upper.starts_with("МЫСЛЬ:") {
-            thought = trimmed
-                .split_once(':')
-                .map(|x| x.1.trim())
-                .unwrap_or("")
-                .to_string();
-        } else if upper.starts_with("ЦЕЛЬ:") {
-            goal = trimmed
-                .split_once(':')
-                .map(|x| x.1.trim())
-                .unwrap_or("")
-                .to_string();
-        } else if upper.starts_with("РЕЖИМ:") {
-            let val = trimmed
-                .split_once(':')
-                .map(|x| x.1.trim().to_lowercase())
-                .unwrap_or_default();
-            if val.contains("авто") || val.contains("машин") {
-                control_mode = Some(ControlMode::InVehicle);
-                vision_mode = Some(VisionMode::Standard);
-            } else if val.contains("охот") || val.contains("прицел") {
-                control_mode = Some(ControlMode::OnFoot);
-                vision_mode = Some(VisionMode::HuntZoom);
-            } else if val.contains("пешк") {
-                control_mode = Some(ControlMode::OnFoot);
-                vision_mode = Some(VisionMode::Standard);
+fn decode(answer: &Value) -> Result<Observation> {
+    let msg = &answer["choices"][0]["message"];
+    ensure!(
+        msg["refusal"].as_str().unwrap_or_default().is_empty()
+            && answer["choices"][0]["finish_reason"] != "content_filter",
+        "Модель отказалась от действия. Геймпад отпущен"
+    );
+    parse(msg["content"].as_str().context("Нет ответа")?)
+}
+#[test]
+fn explicit_refusal_cannot_trigger_input() {
+    let result = decode(&json!({"choices":[{"message":{"refusal":"refused","content":"7"}}]}));
+    assert!(result.unwrap_err().to_string().contains("отказалась"));
+}
+#[test]
+fn bad_reply_is_no_plan() {
+    for s in ["", "{}", "вперёд"] {
+        assert!(parse(s).is_err())
+    }
+}
+#[tokio::test]
+async fn local_server_returns_structured_action() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = crate::agent::default_config().llm;
+    cfg.base_url = format!("http://{}", server.local_addr().unwrap());
+    let mock = tokio::spawn(async move {
+        let (mut sock, _) = server.accept().await.unwrap();
+        let mut data = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut buf).await.unwrap();
+            assert!(n > 0);
+            data.extend_from_slice(&buf[..n]);
+            let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&data[..i]).to_lowercase();
+            let len: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            if data.len() >= i + 4 + len {
+                break;
             }
         }
-    }
-
-    if thought.is_empty() {
-        thought = raw
-            .lines()
-            .next()
-            .unwrap_or("Осматриваюсь вокруг.")
-            .trim()
-            .to_string();
-    }
-    if goal.is_empty() {
-        goal = "спокойно двигаться вперёд и осматривать окружение".to_string();
-    }
-
-    ConsciousnessOutput {
-        thought,
-        goal,
-        control_mode,
-        vision_mode,
-        latency,
-    }
+        assert!(String::from_utf8_lossy(&data).contains("data:image/jpeg;base64,AA=="));
+        let content = json!({"goal":"go","scene":"path","reason":"clear","result":"ok","done":false,"target":null,"learned":[],
+ "steps":[{"keys":["cross"],"axes":[0,-1,0,0],"triggers":[0,0],"ms":120}]});
+        let out = json!({"choices":[{"message":{"content":content.to_string()}}]}).to_string();
+        sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",out.len(),out).as_bytes()).await.unwrap();
+    });
+    let response = Client::new(cfg)
+        .unwrap()
+        .plan("Test".into(), "AA==", None, &Profile::new())
+        .await
+        .unwrap();
+    assert_eq!(response.steps[0].pad(&Profile::new()).unwrap().ly, 0);
+    mock.await.unwrap();
 }
