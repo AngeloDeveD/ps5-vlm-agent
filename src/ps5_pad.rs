@@ -39,7 +39,7 @@ pub const STICK_CENTER: u8 = 128;
 /// - `lx`, `rx`: `0` = влево, `128` = центр, `255` = вправо
 /// - `ly`, `ry`: `0` = вверх (вперёд), `128` = центр, `255` = вниз (назад)
 /// - `l2`, `r2`: `0..=255`
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PadState {
     pub buttons: u32,
     pub lx: u8,

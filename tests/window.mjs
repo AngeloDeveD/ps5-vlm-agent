@@ -1,7 +1,7 @@
 // Exercise the packaged WebView2 with real IPC and a temporary data directory.
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { strict as assert } from "node:assert";
@@ -16,6 +16,39 @@ const exe = join(
   "release",
   "PS5-VLM-Agent.exe",
 );
+// An isolated window and WebView input fixture. Never target Chiaki or a real PS5.
+const title = "Sakura-Test-Source-" + port;
+const fixture = process.env.SAKURA_PAD_FIXTURE === "1";
+writeFileSync(
+  join(dir, "settings.json"),
+  JSON.stringify({
+    model: "",
+    projector: "",
+    context: 4096,
+    fps: 30,
+    window: title,
+  }),
+);
+const video = fixture
+  ? spawn(
+      "ffplay.exe",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-an",
+        "-alwaysontop",
+        "-window_title",
+        title,
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=640x360:rate=30",
+      ],
+      { windowsHide: false, stdio: "ignore" },
+    )
+  : null;
+if (video) await new Promise((resolve) => setTimeout(resolve, 2200));
 const child = spawn(exe, ["--smoke-test", dir], {
   windowsHide: true,
   env: {
@@ -77,7 +110,92 @@ try {
   await p.waitForFunction(
     () => document.querySelector("#ps").textContent === "Chiaki-ng",
   );
-  await p.click("#skipLink");
+  await p.click("#testPadLink");
+  await p.waitForSelector("#testPanel");
+  assert.equal(await p.inputValue("#mode"), "padtest");
+  assert.equal(await p.locator("#aiActivity").isVisible(), false);
+  assert.equal(await p.locator("#goal").isVisible(), false);
+  await p.selectOption("#padSource", "padclick");
+  assert.match(await p.innerText("#padRoute"), /ViGEmBus/);
+  await p.selectOption("#padSource", "padtest");
+  await p.evaluate(() => {
+    window.testPads = [
+      {
+        id: "Test Gamepad",
+        mapping: "standard",
+        index: 0,
+        connected: true,
+        buttons: Array.from({ length: 18 }, () => ({
+          pressed: false,
+          value: 0,
+        })),
+        axes: [0, 0, 0, 0],
+      },
+    ];
+    Object.defineProperty(navigator, "getGamepads", {
+      value: () => window.testPads,
+      configurable: true,
+    });
+  });
+  await p.bringToFront();
+  await p.click("#go");
+  await p.waitForSelector("#stop:enabled");
+  if (fixture) {
+    await p.waitForFunction(
+      () => document.querySelector("#frame").naturalWidth > 0,
+      undefined,
+      { timeout: 12000 },
+    );
+    await p.waitForFunction(() =>
+      document.querySelector("#testState").textContent.includes("Готово"),
+    );
+  }
+  await p.evaluate(() => {
+    const g = window.testPads[0];
+    g.buttons[0] = { pressed: true, value: 1 };
+    g.buttons[7] = { pressed: true, value: 0.75 };
+    g.axes = [-0.7, 0.4, 0.5, -1];
+  });
+  await p.waitForSelector('[data-bit="16384"].down');
+  await p.waitForSelector('[data-bit="512"].down');
+  assert.equal(await p.innerText("#pressure1"), "75%");
+  assert.equal(await p.innerText("#axisR"), "50 · -100");
+  assert.match(await p.innerText("#lastPad"), /×/);
+  await p.screenshot({
+    scale: "css",
+    path: join(
+      tmpdir(),
+      fixture ? "sakura-manual.png" : "sakura-manual-offline.png",
+    ),
+  });
+  await p.click("#go");
+  await p.waitForFunction(
+    () => document.querySelector("#pressed").textContent === "Нет нажатий",
+  );
+  assert.equal(await p.innerText("#pressure1"), "0%");
+  await p.evaluate(() => {
+    const g = window.testPads[0];
+    g.buttons.forEach((b) => {
+      b.pressed = false;
+      b.value = 0;
+    });
+    g.axes = [0, 0, 0, 0];
+  });
+  await p.click("#go");
+  if (fixture) {
+    await p.waitForFunction(() =>
+      document.querySelector("#testState").textContent.includes("Готово"),
+    );
+    await p.evaluate(() => {
+      window.testPads = [];
+    });
+  } else await p.click("#stop");
+  await p.waitForSelector("#mode:enabled");
+  await p.evaluate(() => {
+    delete navigator.getGamepads;
+    delete window.testPads;
+  });
+  await p.selectOption("#mode", "demo");
   await p.waitForSelector("#go");
   assert.equal(await p.locator("svg.outline [data-bit]").count(), 16);
   await p.waitForFunction(
@@ -240,10 +358,11 @@ try {
     assert.match(await p.innerText("#toast"), /модель/);
   }
   console.log(
-    "Window, connection wizard, demo, controls, pages, diagnostics, bindings and missing-model guard OK",
+    "Window, connection wizard, manual pad, demo, controls, pages, diagnostics, bindings and missing-model guard OK",
   );
   await p.click("#close");
 } finally {
   await browser?.close().catch(() => {});
   if (child.exitCode === null) child.kill();
+  if (video && video.exitCode === null) video.kill();
 }

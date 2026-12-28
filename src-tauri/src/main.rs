@@ -210,7 +210,7 @@ async fn start(state: State<'_, App>, req: Request) -> Api<()> {
     if active.as_ref().is_some_and(|s| !s.stop.load(SeqCst)) {
         return Err("Остановите текущую сессию".into());
     }
-    let db = if req.mode == "demo" {
+    let db = if matches!(req.mode.as_str(), "demo" | "padtest" | "padclick") {
         Arc::new(Memory::open(Path::new(":memory:")).map_err(err)?)
     } else {
         state.db.clone()
@@ -229,12 +229,16 @@ fn control(state: State<App>, pause: bool) {
     }
 }
 #[tauri::command]
+fn manual_input(state: State<App>, token: String, pad: PadState) -> bool {
+    state.session().is_some_and(|s| s.user_input(&token, pad))
+}
+#[tauri::command]
 fn status(state: State<App>) -> Value {
     let Some(s) = state.session() else {
         return json!({"running":false,"pad":PadState::neutral()});
     };
     let task = s.task();
-    json!({"task":task,"running":!s.stop.load(SeqCst),"paused":s.paused.load(SeqCst),"pad":s.pad.current_state(),"report":s.report.lock().unwrap().clone(),"video":s.latest().is_some(),"mode":s.request.mode,"game":s.request.game})
+    json!({"inputToken":s.input_token(),"acks":s.input_acks.load(SeqCst),"task":task,"running":!s.stop.load(SeqCst),"paused":s.paused.load(SeqCst),"pad":s.pad.current_state(),"report":s.report.lock().unwrap().clone(),"video":s.latest().is_some(),"mode":s.request.mode,"game":s.request.game})
 }
 #[tauri::command]
 async fn picture(state: State<'_, App>, vision: bool) -> Api<tauri::ipc::Response> {
@@ -496,6 +500,11 @@ fn main() {
             Ok(())
         })
         .on_window_event(|win, evt| {
+            if let tauri::WindowEvent::Focused(false) = evt {
+                if let Some(session) = win.state::<App>().session().filter(|s| s.manual()) {
+                    session.set_paused(true);
+                }
+            }
             if let tauri::WindowEvent::CloseRequested { .. } = evt {
                 let app = win.state::<App>();
                 app.stop();
@@ -509,6 +518,7 @@ fn main() {
             server,
             start,
             control,
+            manual_input,
             status,
             picture,
             history,

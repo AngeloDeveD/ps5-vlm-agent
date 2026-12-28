@@ -147,14 +147,20 @@ impl Remote {
         json!({"session":self.id,"host":self.host,"buttons":buttons,"left":[axis(s.lx),axis(s.ly)],
             "right":[axis(s.rx),axis(s.ry)],"l2":trigger(s.l2,L2),"r2":trigger(s.r2,R2),"duration_ms":ms.clamp(1,85)})
     }
-    pub(crate) async fn pad(&self, rx: watch::Receiver<Lease>, stop: &AtomicBool) -> Result<()> {
+    pub(crate) async fn pad(
+        &self,
+        rx: watch::Receiver<Lease>,
+        stop: &AtomicBool,
+        _manual: bool,
+        acks: &std::sync::atomic::AtomicU64,
+    ) -> Result<()> {
         #[cfg(all(windows, not(test)))]
         let physical = crate::ps5_pad::vigem_windows::physical_input();
         let mut last = PadState::neutral();
         let mut sent = Instant::now();
         while !stop.load(Ordering::SeqCst) && rx.has_changed().is_ok() {
             #[cfg(all(windows, not(test)))]
-            if physical() {
+            if !_manual && physical() {
                 if last != PadState::neutral() {
                     self.send(PadState::neutral(), 0).await?;
                 }
@@ -174,6 +180,9 @@ impl Remote {
                 if let Err(e) = self.send(state, ms).await {
                     let _ = self.send(PadState::neutral(), 0).await;
                     return Err(e);
+                }
+                if state != PadState::neutral() {
+                    acks.fetch_add(1, Ordering::Relaxed);
                 }
                 last = state;
             }
@@ -398,16 +407,16 @@ mod tests {
             assert_eq!(pkt, json!({"session":42,"host":"192.0.2.5"}));
         };
         timeout(Duration::from_secs(3), async {
-            let (r, _) = tokio::join!(link.pad(rx, &stop), check);
+            let acks = AtomicU64::new(0);
+            let (r, _) = tokio::join!(link.pad(rx, &stop, true, &acks), check);
+            assert_eq!(acks.load(Ordering::Relaxed), 1);
             r.unwrap();
         })
         .await
         .unwrap();
     }
 
-    #[tokio::test]
-    #[ignore = "requires FFmpeg with libx264"]
-    async fn decode_mpeg_ts_without_input() {
+    async fn stream_fixture() -> Vec<u8> {
         let out = Command::new("ffmpeg")
             .args([
                 "-v",
@@ -430,7 +439,77 @@ mod tests {
             .await
             .unwrap();
         assert!(out.status.success());
-        let (api, _, mut sent) = engine(out.stdout).await;
+        out.stdout
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libx264"]
+    async fn manual_test_forwards_only_fresh_user_input() {
+        use crate::{
+            agent::{Request, Session},
+            memory::Memory,
+        };
+        let (api, _, mut sent) = engine(stream_fixture().await).await;
+        let remote = Remote::open(&api, "").await.unwrap();
+        let req = Request {
+            game: "test".into(),
+            goal: String::new(),
+            mode: "padtest".into(),
+            delay: 0,
+        };
+        let db = Arc::new(Memory::open(std::path::Path::new(":memory:")).unwrap());
+        let mut cfg = default_config();
+        cfg.failsafe.frame_stale_timeout_ms = 500;
+        let s = Session::start_link(cfg, db, req, Some(remote)).unwrap();
+        let press = PadState {
+            buttons: CROSS | R2,
+            ly: 0,
+            r2: 193,
+            ..Default::default()
+        };
+        assert!(!s.user_input("old", press));
+        let mut rx = s.frame.as_ref().unwrap().clone();
+        timeout(Duration::from_secs(6), rx.wait_for(|v| v.is_some()))
+            .await
+            .unwrap()
+            .unwrap()
+            .clone()
+            .unwrap();
+        let first = s.input_token().unwrap();
+        assert!(sent.try_recv().is_err());
+        assert!(s.user_input(&first, press));
+        let (path, pkt) = timeout(Duration::from_secs(1), sent.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, "/input");
+        assert_eq!(pkt["buttons"], json!(["cross"]));
+        assert_eq!(pkt["left"], json!([0., -1.]));
+        assert_eq!(pkt["session"], 42);
+        assert!(pkt["duration_ms"].as_u64().unwrap() <= 85);
+        // The lease expires even if no further WebView event is received.
+        timeout(Duration::from_secs(1), async {
+            while sent.recv().await.unwrap().0 != "/input/release" {}
+        })
+        .await
+        .unwrap();
+        assert!(s.input_acks.load(Ordering::SeqCst) > 0);
+        assert_eq!(s.pad.current_state(), PadState::neutral());
+        s.set_paused(true);
+        assert!(!s.user_input(&first, press));
+        s.set_paused(false);
+        assert!(!s.user_input(&first, press));
+        assert!(s.retarget("move").is_err());
+        assert_eq!(s.report.lock().unwrap().decisions, 0);
+        s.halt();
+        assert!(s.input_token().is_none());
+        assert!(!s.user_input(&first, press));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires FFmpeg with libx264"]
+    async fn decode_mpeg_ts_without_input() {
+        let (api, _, mut sent) = engine(stream_fixture().await).await;
         let link = Remote::open(&api, "").await.unwrap();
         let (tx, mut rx) = watch::channel(None);
         let stop = AtomicBool::new(false);

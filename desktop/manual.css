@@ -1,0 +1,107 @@
+#testPanel {
+  overflow: auto;
+  gap: 14px;
+}
+#testPanel > * {
+  flex-shrink: 0;
+}
+#testPanel .goal {
+  padding: 13px;
+}
+#testPanel select {
+  display: block;
+  width: 100%;
+  margin-top: 9px;
+  padding: 9px 10px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.testRoute {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.testRoute small,
+.testHint {
+  font-size: 12px;
+  line-height: 1.55;
+}
+#lastPad {
+  font-weight: 750;
+  color: var(--pink);
+  font-size: 17px;
+}
+#testState {
+  background: var(--soft);
+  color: var(--pink);
+  font-size: 13px;
+  font-weight: 750;
+  padding: 12px 14px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.testReadings {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 9px;
+}
+.testReadings div {
+  background: var(--bg);
+  padding: 10px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.testReadings strong {
+  display: block;
+  font-size: 15px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.testHint {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+#manualHint {
+  flex: 1;
+  font-size: 13px;
+  color: var(--muted);
+}
+.testing .command :is(#policy, #goal, #replaceGoal),
+.testing #vision,
+.testing .metrics span:not(:first-child) {
+  display: none;
+}
+.testing #pressed {
+  max-width: 55%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.clickPad .device {
+  touch-action: none;
+  user-select: none;
+}
+.clickPad [data-bit] {
+  cursor: pointer;
+}
+.clickPad .knob circle:last-child {
+  pointer-events: none;
+}
+.clickPad .outline .bumper {
+  stroke: var(--accent);
+  stroke-width: 32;
+}
+.clickPad .outline .bumper.down,
+.clickPad .outline [data-bit]:hover {
+  stroke: var(--primary);
+}
+@media (max-height: 730px) {
+  #testPanel {
+    gap: 10px;
+  }
+  #manualHint {
+    font-size: 12px;
+  }
+}
