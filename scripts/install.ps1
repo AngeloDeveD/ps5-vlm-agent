@@ -152,5 +152,40 @@ Test-Component 'llama.cpp' {Test-Engine} {
     if($drive.AvailableFreeSpace -lt 500MB){throw 'Освободите 500 МБ на диске приложения'}
     Install-Engine @('vulkan')
 }
+$voiceCfg=Join-Path $DataDir 'voice.json'
+$speech=Join-Path $DataDir 'speech'
+if(Test-Path $voiceCfg){
+    $saved=Get-Content -LiteralPath $voiceCfg -Raw -Encoding UTF8 | ConvertFrom-Json
+    if($saved.root){$speech=$saved.root}
+}
+if(Test-Path "$speech\speech-installed"){
+    $tts=(Get-Content "$speech\speech-installed" -First 1) -eq 'True'
+    Test-Component 'Речь' {
+        $py=Join-Path $speech 'python\python.exe'
+        if(Test-Path $py){
+            $code='import vosk, sounddevice; sounddevice.query_devices()'
+            if($tts){$code+='; import torch; assert torch.ones(1).item()==1'}
+            & $py -B -c $code
+            if(!$LASTEXITCODE){return 'Библиотеки доступны'}
+        }
+    } {
+        & "$scriptDir\speech.ps1" -Root $speech -Tts:$tts | Out-Null
+    }
+}else{
+    Write-Status 'Речь' info 'Установка по выбору на вкладке «Голос»'
+}
+$botRoot=Join-Path (Split-Path -Parent $scriptDir) 'companion'
+if(Test-Path "$botRoot\main.mjs"){
+    Test-Component 'Discord' {
+        Push-Location -LiteralPath $botRoot
+        try {
+            & "$botRoot\node_modules\node-win-x64\bin\node.exe" -e "require('discord.js');require('@discordjs/voice');require('@snazzah/davey');require('opusscript');"
+            if(!$LASTEXITCODE){return 'Discord Voice, DAVE и Opus доступны'}
+            throw 'Переустанови Sakura для восстановления встроенного бота'
+        }finally{ Pop-Location }
+    } $null
+}else{
+    Write-Status 'Discord' info 'Модуль доступен в сборке для Windows'
+}
 Write-Status 'GGUF' info 'Локальные файлы выбираются вручную'
 exit $script:failed

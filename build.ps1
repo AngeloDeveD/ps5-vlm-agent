@@ -24,6 +24,8 @@ if(!(Test-Path $vs) -or !(& $vs -products '*' -prerelease -requires Microsoft.Vi
     Invoke-Checked winget.exe install --exact --id Microsoft.VisualStudio.2022.BuildTools --override '--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended' --accept-package-agreements --accept-source-agreements
 }
 Invoke-Checked npm.cmd ci --no-fund --no-audit
+Invoke-Checked npm.cmd ci --prefix companion --ignore-scripts --no-audit --no-fund
+Invoke-Checked "$PSScriptRoot\companion\node_modules\node-win-x64\bin\node.exe" --test tests/voice.mjs
 Invoke-Checked cargo.exe test --release --locked -p ps5-vlm-agent
 Invoke-Checked cargo.exe build --release --locked -p ps5-vlm-agent
 if($SkipBundle){
@@ -38,6 +40,7 @@ if($SkipBundle){
     New-Item -ItemType Directory -Force -Path artifacts | Out-Null
     Copy-Item -LiteralPath $setup.FullName -Destination artifacts\PS5-VLM-Agent-Setup.exe -Force
     Copy-Item -Path "$release\PS5-VLM-Agent.exe","$release\sakura-cli.exe" -Destination artifacts -Force
+    Copy-Item -LiteralPath companion -Destination artifacts -Recurse -Force
     Copy-Item -LiteralPath scripts -Destination artifacts -Recurse -Force
     Copy-Item -Path config.toml,README.md,LICENSE -Destination artifacts -Force
 }

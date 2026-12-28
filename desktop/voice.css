@@ -1,0 +1,160 @@
+.talk {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-bottom: 12px;
+}
+.talk > * {
+  flex: none;
+}
+.talk .content label {
+  margin: 10px 0 4px;
+}
+.talk .content p {
+  margin: 10px 0;
+  max-width: none;
+}
+.talk .content h2 {
+  font-size: 18px;
+  margin-bottom: 10px;
+}
+.talk .actions {
+  margin-top: 12px;
+}
+.talk .content {
+  max-width: none;
+  padding: 16px 20px;
+  min-width: 0;
+}
+.talk .content .row h2 {
+  margin: 0;
+}
+.talk .row select {
+  flex: 1;
+  min-width: 100px;
+}
+.talk .cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.cols > div {
+  min-width: 0;
+}
+.talk .cols select,
+.talk input:not([type="checkbox"]),
+.talk textarea {
+  width: 100%;
+  min-width: 0;
+  accent-color: var(--primary);
+}
+.talk textarea {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 12px;
+  padding: 12px;
+  font: inherit;
+  resize: vertical;
+}
+.talk .voiceTop {
+  background: linear-gradient(120deg, #fff, #fff9fc);
+}
+.orb {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
+  color: var(--pink);
+  background: var(--selection);
+}
+.orb svg {
+  width: 23px;
+  height: 23px;
+}
+.wave {
+  height: 6px;
+  border-radius: 6px;
+  background: var(--line);
+  margin-top: 10px;
+  overflow: hidden;
+}
+.wave b {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: linear-gradient(90deg, #f9a8d4, #ec4899);
+  transition: width 0.1s;
+}
+.talk output {
+  float: right;
+  color: var(--pink);
+}
+.talk label.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 550;
+}
+.check input {
+  accent-color: var(--primary);
+}
+.thread {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+#lines {
+  flex: 1 0 172px;
+  overflow: auto;
+  max-height: 220px;
+  overflow-wrap: anywhere;
+}
+#lines div,
+#members div,
+.shortcuts {
+  border-radius: 14px;
+  padding: 10px 14px;
+  background: var(--bg);
+  margin: 5px 0;
+}
+#lines .human {
+  background: #f4f3fb;
+}
+#lines .human b {
+  color: #78648d;
+}
+#lines b {
+  display: block;
+  font-size: 12px;
+  color: var(--pink);
+}
+#members .active {
+  background: var(--selection);
+  color: var(--pink);
+}
+#micQuick {
+  font-size: 12px;
+  color: var(--muted);
+  margin-right: 10px;
+}
+#micQuick.selected {
+  background: var(--selection);
+  color: var(--pink);
+}
+#micQuick svg {
+  width: 17px;
+}
+aside {
+  min-height: 0;
+  overflow: auto;
+}
+@media (max-width: 1150px) {
+  .talk > .cols {
+    grid-template-columns: 1fr;
+  }
+  .talk .content {
+    padding: 18px;
+  }
+}

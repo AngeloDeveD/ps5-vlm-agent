@@ -1,4 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod companion;
+use companion::{voice, voice_install, voice_pick, Bridge};
 use ps5_vlm_agent::{
     agent::{default_config, Request, Session},
     controls::Profile,
@@ -35,6 +37,7 @@ struct Settings {
     context: u32,
 }
 struct App {
+    bridge: Mutex<Option<Bridge>>,
     db: Arc<Memory>,
     active: Mutex<Option<Arc<Session>>>,
     settings: Mutex<Settings>,
@@ -216,7 +219,8 @@ fn status(state: State<App>) -> Value {
     let Some(s) = state.session() else {
         return json!({"running":false,"pad":PadState::neutral()});
     };
-    json!({"running":!s.stop.load(SeqCst),"paused":s.paused.load(SeqCst),"pad":s.pad.current_state(),"report":s.report.lock().unwrap().clone(),"video":s.latest().is_some(),"mode":s.request.mode,"game":s.request.game})
+    let task = s.task();
+    json!({"task":task,"running":!s.stop.load(SeqCst),"paused":s.paused.load(SeqCst),"pad":s.pad.current_state(),"report":s.report.lock().unwrap().clone(),"video":s.latest().is_some(),"mode":s.request.mode,"game":s.request.game})
 }
 #[tauri::command]
 async fn picture(state: State<'_, App>, vision: bool) -> Api<tauri::ipc::Response> {
@@ -353,12 +357,22 @@ extern "system" {
 }
 fn hotkeys(app: tauri::AppHandle) {
     std::thread::spawn(move || {
-        let mut held = [false; 2];
+        let mut held = [false; 3];
         loop {
-            for (i, key) in [0x7b, 0x77].into_iter().enumerate() {
-                // Read only F12/F8. F12 is reserved for debuggers by RegisterHotKey.
+            for (i, key) in [0x7b, 0x77, 0x78].into_iter().enumerate() {
+                // F12 stop, F8 pause, F9 push to talk. F12 is reserved for debuggers by RegisterHotKey.
                 let down = unsafe { GetAsyncKeyState(key) } < 0;
-                if down && !held[i] {
+                if i == 2 && down != held[i] {
+                    let state = app.state::<App>();
+                    let Ok(guard) = state.bridge.try_lock() else {
+                        continue;
+                    };
+                    if let Some(b) = guard.as_ref() {
+                        if b.send(json!({"kind":"ptt","value":down})).is_err() {
+                            continue;
+                        }
+                    }
+                } else if i != 2 && down && !held[i] {
                     let state = app.state::<App>();
                     if i == 0 {
                         state.stop()
@@ -411,6 +425,7 @@ fn main() {
                     ..Default::default()
                 });
             app.manage(App {
+                bridge: Mutex::default(),
                 db: Arc::new(Memory::open(&dir.join("sakura.sqlite"))?),
                 dir,
                 active: Mutex::new(None),
@@ -428,11 +443,25 @@ fn main() {
                 let app = win.state::<App>();
                 app.stop();
                 app.close_model();
+                app.bridge.lock().unwrap().take();
             }
         })
         .invoke_handler(tauri::generate_handler![
-            settings, choose, server, start, control, status, picture, history, profile, metrics,
-            diagnose, setup_mode
+            settings,
+            choose,
+            server,
+            start,
+            control,
+            status,
+            picture,
+            history,
+            profile,
+            metrics,
+            diagnose,
+            setup_mode,
+            voice,
+            voice_pick,
+            voice_install
         ])
         .run(tauri::generate_context!())
         .expect("Sakura");
