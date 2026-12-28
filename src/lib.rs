@@ -6,5 +6,6 @@ pub mod controls;
 pub mod llm_client;
 pub mod memory;
 pub mod ps5_pad;
+pub mod ps5upload;
 pub mod tracking;
 pub mod vision;

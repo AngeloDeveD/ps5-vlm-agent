@@ -1,0 +1,124 @@
+.providers,
+.linkGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.providers button {
+  white-space: normal;
+  text-align: left;
+  padding: 18px;
+  gap: 14px;
+  justify-content: flex-start;
+  border-radius: 16px;
+}
+.providers button[aria-pressed="true"] {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--pink);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.providers button svg:first-child {
+  height: 26px;
+  width: 26px;
+}
+.providers button svg:last-child {
+  margin-left: auto;
+  visibility: hidden;
+}
+.providers button[aria-pressed="true"] svg:last-child {
+  visibility: visible;
+}
+.providers small,
+.linkGrid small {
+  display: block;
+  font-weight: 550;
+  font-size: 13px;
+}
+.providers b {
+  font-size: 16px;
+  display: block;
+  margin-bottom: 3px;
+}
+.linkTitle {
+  margin: 25px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+#linkPanel .linkTitle h2 {
+  margin: 0;
+}
+#linkRepo,
+#linkNote {
+  color: var(--muted);
+  font-size: 13px;
+}
+.linkGrid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--bg);
+  padding: 16px 20px;
+  border-radius: 14px;
+  margin: 0 0 14px;
+}
+.linkGrid strong {
+  display: block;
+  font-size: 16px;
+  margin-top: 3px;
+}
+#linkPanel hr {
+  margin: 22px 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+#linkPanel p {
+  max-width: none;
+  margin: 8px 0 16px;
+}
+#linkPanel #remoteAddress {
+  margin-bottom: 15px;
+}
+#linkHost {
+  width: 305px;
+}
+#linkNote {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+#skipLink {
+  margin-left: auto;
+  color: var(--pink);
+  border: 0;
+}
+aside {
+  min-height: 0;
+  overflow: auto;
+}
+@media (max-height: 710px) {
+  nav {
+    gap: 3px;
+  }
+  nav button {
+    min-height: 41px;
+    padding-block: 6px;
+  }
+  nav button:nth-child(6) {
+    margin-top: 16px;
+  }
+}
+@media (max-width: 1150px) {
+  nav button {
+    padding-inline: 9px;
+    gap: 8px;
+  }
+  .providers button {
+    padding: 13px;
+    gap: 9px;
+  }
+  .providers b {
+    font-size: 14px;
+  }
+  #linkPanel button {
+    font-size: 13px;
+  }
+}

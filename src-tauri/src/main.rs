@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod companion;
+mod link;
 use companion::{voice, voice_install, voice_pick, Bridge};
+use link::{client_action, connection, discover_session, Link};
 use ps5_vlm_agent::{
     agent::{default_config, Request, Session},
     controls::Profile,
@@ -37,6 +39,8 @@ struct Settings {
     context: u32,
 }
 struct App {
+    link: Mutex<Link>,
+    changing: AtomicBool,
     bridge: Mutex<Option<Bridge>>,
     db: Arc<Memory>,
     active: Mutex<Option<Arc<Session>>>,
@@ -192,7 +196,17 @@ async fn start(state: State<'_, App>, req: Request) -> Api<()> {
     {
         return Err("Сначала подключите модель на вкладке «Модели»".into());
     }
+    let selected = state.link.lock().unwrap().clone();
+    let remote = if req.mode == "demo" {
+        None
+    } else {
+        selected.connect().await?
+    };
+    let current = state.link.lock().unwrap();
     let mut active = state.active.lock().unwrap();
+    if req.mode != "demo" && (*current != selected || state.changing.load(SeqCst)) {
+        return Err("Подключение изменилось или проверяется. Повторите запуск".into());
+    }
     if active.as_ref().is_some_and(|s| !s.stop.load(SeqCst)) {
         return Err("Остановите текущую сессию".into());
     }
@@ -201,7 +215,7 @@ async fn start(state: State<'_, App>, req: Request) -> Api<()> {
     } else {
         state.db.clone()
     };
-    *active = Some(Session::start(cfg, db, req).map_err(err)?);
+    *active = Some(Session::start_link(cfg, db, req, remote).map_err(err)?);
     Ok(())
 }
 #[tauri::command]
@@ -383,8 +397,8 @@ async fn diagnose(
     result.map_err(err)?
 }
 #[tauri::command]
-fn setup_mode() -> bool {
-    std::env::args().any(|s| s == "--setup")
+fn setup_mode(state: State<App>) -> bool {
+    std::env::args().any(|s| s == "--setup") || !state.dir.join("link.json").is_file()
 }
 
 #[link(name = "User32")]
@@ -460,7 +474,14 @@ fn main() {
                     context: 4096,
                     ..Default::default()
                 });
+            let link = match std::fs::read(dir.join("link.json")) {
+                Ok(data) => serde_json::from_slice(&data)?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Link::default(),
+                Err(e) => return Err(e.into()),
+            };
             app.manage(App {
+                link: Mutex::new(link),
+                changing: AtomicBool::new(false),
                 bridge: Mutex::default(),
                 db: Arc::new(Memory::open(&dir.join("sakura.sqlite"))?),
                 dir,
@@ -497,6 +518,9 @@ fn main() {
             metrics,
             diagnose,
             setup_mode,
+            connection,
+            discover_session,
+            client_action,
             voice,
             voice_pick,
             voice_install

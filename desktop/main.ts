@@ -1,5 +1,6 @@
 import "@fontsource-variable/manrope";
 import "./style.css";
+import { connectionPage, initConnection, source } from "./connection";
 import {
   Layout,
   editor,
@@ -124,6 +125,7 @@ const pages = [
   ["Диагностика", "stethoscope"],
   ["Голос", "mic"],
   ["Discord", "headphones"],
+  ["Подключение", "radio"],
 ];
 const win = getCurrentWindow();
 const trigger = (id: number) =>
@@ -139,12 +141,12 @@ $("app").innerHTML =
 <button id="micQuick" title="Голос · отключить микрофон">${ic("mic")}<span id="micStatus">Голос</span></button><div class="connection"><span id="ps">Chiaki</span><span id="ai">Модель</span></div>
 <button id="mini" title="Свернуть">${ic("minus")}</button><button id="maxi" title="Развернуть">${ic("square")}</button><button id="close" title="Закрыть">${ic("x")}</button></header>
 <div class="shell"><aside><nav>${pages.map(([t, i], n) => `<button id="nav${n}">${ic(i)}${t}</button>`).join("")}</nav>
-<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.2.0</small></div></div></aside>
+<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.3.0</small></div></div></aside>
 <main><div class="bar"><h1 id="heading">Главная</h1><div class="grow"></div><div class="selector">${ic("gamepad-2")}<select id="game" aria-label="Профиль игры"><option>Универсальный</option></select></div>
 <div class="selector">${ic("radio")}<select id="mode" aria-label="Режим"><option value="demo">Демонстрация</option><option value="observe">Наблюдение</option><option value="play">Автономная игра</option></select></div></div>
 <section id="page0" class="page home"><div class="left">
-<article class="stream" id="screen"><img class="art" id="scenery" src="/summit.svg" alt=""><img id="frame" alt="Захват Chiaki" hidden>
-<div id="waiting" hidden>Ожидание окна Chiaki</div>
+<article class="stream" id="screen"><img class="art" id="scenery" src="/summit.svg" alt=""><img id="frame" alt="Видео PS5" hidden>
+<div id="waiting" hidden>Ожидание видео PS5</div>
 <div class="overlay"><span id="badge">ДЕМО</span><div class="grow"></div><button title="Вход модели" id="vision">${ic("scan-eye")}</button><button title="Полный экран" id="full">${ic("maximize")}</button></div>
 <div class="reticle" id="reticle" hidden></div>
 <div class="metrics"><span>${ic("activity")}<b id="fps">—</b> FPS</span><span>${ic("zap")}<b id="delay">—</b> мс</span><span>${ic("cpu")} GPU <b id="gpu">—</b></span><span>${ic("hard-drive")} VRAM <b id="vram">—</b></span></div>
@@ -174,11 +176,11 @@ ${page(
   5,
   card(
     "Подключение и управление",
-    `<label>Часть заголовка окна Chiaki</label><input id="window"><label>Максимальная частота захвата</label><select id="rate"><option>15</option><option>30</option><option>60</option></select>
+    `<div id="windowSettings"><label>Часть заголовка окна Chiaki</label><input id="window"></div><label>Максимальная частота захвата</label><select id="rate"><option>15</option><option>30</option><option>60</option></select>
 <label>Пауза между наблюдением и решением в демо, мс</label><input type="number" min="150" max="3000" step="50" value="700" id="demoDelay">
 <p><kbd>F8</kbd> Пауза или продолжение · <kbd>F12</kbd> Полная остановка</p>
-<p>Запусти трансляцию в Chiaki-ng и разреши фоновый ввод. Для ручного перехвата подключи физический XInput-геймпад до запуска агента.</p>
-<div class="row"><button class="primary" id="save">Сохранить настройки</button><button id="check">Диагностика</button></div>`,
+<p id="chiakiHint">Запусти трансляцию в Chiaki-ng и разреши фоновый ввод. Для ручного перехвата подключи физический XInput-геймпад до запуска агента.</p>
+<div class="row"><button class="primary" id="save">Сохранить настройки</button><button id="changeLink">Подключение</button><button id="check">Диагностика</button></div>`,
   ),
 )}
 ${page(
@@ -190,7 +192,7 @@ ${page(
 <progress id="progress" hidden></progress><div id="checks"></div><p id="checkStatus"></p>`,
   ),
 )}
-${voicePages}</main></div><div id="toast" hidden></div>`;
+${voicePages}${page(9, connectionPage)}</main></div><div id="toast" hidden></div>`;
 icons();
 let toastTimer = 0;
 function notify(t: unknown) {
@@ -346,11 +348,11 @@ function display(video: boolean) {
       : video
         ? vision
           ? "ВХОД МОДЕЛИ"
-          : "CHIAKI · LIVE"
+          : source().toUpperCase() + " · LIVE"
         : "НЕТ СИГНАЛА",
   );
   $("ps").classList.toggle("connected", video);
-  label("ps", video ? "Chiaki онлайн" : "Chiaki");
+  label("ps", source() + (video ? " онлайн" : ""));
 }
 select("mode").onchange = clearSession;
 input("goal").oninput = () =>
@@ -448,7 +450,7 @@ const controlState = (s: Status) => {
               ? "Читаю экран без нажатий"
               : s.video
                 ? "Идёт сессия · F12 для остановки"
-                : "Ожидание окна Chiaki",
+                : "Ожидание видео PS5",
   );
   const xy = report?.target;
   $("reticle").hidden = !xy || !s.video;
@@ -596,6 +598,7 @@ async function diagnose(repair: boolean) {
     $("progress").hidden = true;
   }
 }
+click("changeLink", () => show(9));
 click("probe", () => diagnose(false));
 click("repair", () => diagnose(true));
 function component(line: string) {
@@ -622,6 +625,13 @@ async function init() {
   input("demoDelay").value = localStorage.delay || "700";
   input("model").value = conf.model;
   input("projector").value = conf.projector;
+  await initConnection(
+    () => show(0),
+    async () => {
+      select("mode").value = "observe";
+      await begin("observe");
+    },
+  );
   await profile(latestGame);
   void setupVoice(notify, () => show(7)).catch(notify);
   void poll();
@@ -631,8 +641,7 @@ async function init() {
   setInterval(metrics, 1000);
   timer = window.setInterval(() => void server(), 5000);
   if (await invoke("setup_mode")) {
-    show(6);
-    await diagnose(true);
+    show(9);
   }
 }
 void init().catch(notify);

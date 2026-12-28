@@ -94,6 +94,11 @@ pub struct Lease {
     expires: Instant,
 }
 impl Lease {
+    pub(crate) fn remaining_ms(&self) -> u64 {
+        self.expires
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64
+    }
     pub fn read(&self) -> PadState {
         if Instant::now() >= self.expires {
             PadState::neutral()
@@ -231,7 +236,7 @@ async fn run_vigem_loop(
 }
 
 #[cfg(windows)]
-mod vigem_windows {
+pub(crate) mod vigem_windows {
     use super::*;
     use anyhow::{anyhow, Context};
     use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
@@ -348,6 +353,18 @@ mod vigem_windows {
         (unsafe { XInputGetState(slot, &mut state) } == 0).then_some(state)
     }
 
+    pub fn physical_input() -> impl Fn() -> bool {
+        let slots: Vec<_> = (0..4).filter(|i| read(*i).is_some()).collect();
+        move || {
+            slots.iter().filter_map(|i| read(*i)).any(|v| {
+                v.buttons != 0
+                    || v.l > 35
+                    || v.r > 35
+                    || v.sticks.iter().any(|x| x.unsigned_abs() > 9000)
+            })
+        }
+    }
+
     pub fn run_blocking(
         cfg: PadConfig,
         rx: watch::Receiver<Lease>,
@@ -360,7 +377,7 @@ mod vigem_windows {
             )
         })?;
 
-        let physical: Vec<_> = (0..4).filter(|i| read(*i).is_some()).collect();
+        let physical = physical_input();
         let mut target = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
         target.plugin().map_err(|e| {
             anyhow!(
@@ -384,12 +401,7 @@ mod vigem_windows {
         let tick_duration = Duration::from_secs_f64(1.0 / (cfg.tick_hz.max(1) as f64));
 
         while !shutdown.load(Ordering::Relaxed) {
-            if physical.iter().filter_map(|i| read(*i)).any(|v| {
-                v.buttons != 0
-                    || v.l > 35
-                    || v.r > 35
-                    || v.sticks.iter().any(|x| x.unsigned_abs() > 9000)
-            }) {
+            if physical() {
                 let _ = target.update(&XGamepad::default());
                 let _ = target.unplug();
                 anyhow::bail!("Ручной ввод XInput. Управление возвращено игроку");
