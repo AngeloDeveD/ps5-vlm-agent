@@ -33,6 +33,8 @@ pub struct Request {
 pub struct Report {
     pub status: String,
     pub goal: String,
+    pub scene: String,
+    pub result: String,
     pub latency: u64,
     pub decisions: u64,
     pub target: Option<[f32; 2]>,
@@ -47,6 +49,7 @@ pub struct Session {
     pub pad: PadHandle,
     pub cfg: AppConfig,
     pub paused: AtomicBool,
+    task: Mutex<String>,
     epoch: AtomicU64,
     gate: Mutex<()>,
     pub vision: Mutex<Vec<u8>>,
@@ -80,6 +83,7 @@ impl Session {
             frame,
             pad,
             stop,
+            task: Mutex::new(req.goal.trim().to_owned()),
             request: req,
             report: Mutex::new(Report::default()),
             paused: AtomicBool::new(false),
@@ -122,7 +126,39 @@ impl Session {
     }
     pub fn pause(&self) {
         let _lock = self.gate.lock().unwrap();
-        self.paused.fetch_xor(true, SeqCst);
+        self.pause_locked(!self.paused.load(SeqCst));
+    }
+    pub fn set_paused(&self, paused: bool) {
+        let _lock = self.gate.lock().unwrap();
+        if self.paused.load(SeqCst) != paused {
+            self.pause_locked(paused);
+        }
+    }
+    pub fn task(&self) -> String {
+        self.task.lock().unwrap().clone()
+    }
+    pub fn retarget(&self, goal: &str) -> Result<()> {
+        let _lock = self.gate.lock().unwrap();
+        ensure!(
+            !self.stop.load(SeqCst) && matches!(self.request.mode.as_str(), "play" | "demo"),
+            "Начните игровую сессию"
+        );
+        let goal = goal.trim();
+        ensure!(
+            goal.chars().count() <= 300 && goal.len() <= 1024,
+            "Слишком длинная цель"
+        );
+        *self.task.lock().unwrap() = goal.to_owned();
+        self.epoch.fetch_add(1, SeqCst);
+        self.pad.release_all();
+        let mut r = self.report.lock().unwrap();
+        r.goal = goal.to_owned();
+        r.target = None;
+        r.result.clear();
+        Ok(())
+    }
+    fn pause_locked(&self, paused: bool) {
+        self.paused.store(paused, SeqCst);
         self.epoch.fetch_add(1, SeqCst);
         self.pad.release_all();
     }
@@ -296,6 +332,7 @@ impl Session {
             }
             {
                 let mut r = self.report.lock().unwrap();
+                r.scene = scene.to_string();
                 r.goal = goal.to_string();
                 r.decisions += 1;
             }
@@ -326,6 +363,7 @@ impl Session {
         let mut errors = 0;
         let mut prev: Option<[u8; 1024]> = None;
         let mut stuck = 0;
+        let mut generation = 0;
         while !self.stop.load(SeqCst) {
             sleep(Duration::from_millis(20)).await;
             if self.paused.load(SeqCst) {
@@ -357,12 +395,19 @@ impl Session {
                 .map(|n| format!("{} {}", n.kind, n.text))
                 .collect::<Vec<_>>()
                 .join("\n");
+            if generation != epoch {
+                generation = epoch;
+                stuck = 0;
+                prev = None;
+                errors = 0;
+            }
+            let goal = self.task();
             let task = if learn {
                 "Прочитай привязки на текущей странице управления. Только learned, steps пусто."
-            } else if req.goal.trim().is_empty() {
+            } else if goal.is_empty() {
                 "Свободная игра"
             } else {
-                req.goal.as_str()
+                goal.as_str()
             };
             let prompt = format!(
                 "Игра {}. Задание: {}. История:\n{}\nКадр почти неизменен {} шагов.",
@@ -428,8 +473,14 @@ impl Session {
             };
             prev = Some(prep.luma_32x32);
             {
+                let _lock = self.gate.lock().unwrap();
+                if !self.allowed(epoch) {
+                    continue;
+                }
                 let mut r = self.report.lock().unwrap();
                 r.latency = now.elapsed().as_millis() as u64;
+                r.scene = out.scene.clone();
+                r.result = out.result.clone();
                 r.goal = out.goal.clone();
                 r.decisions += 1;
             }
@@ -456,7 +507,13 @@ impl Session {
                 );
                 break;
             }
-            if out.done && !req.goal.trim().is_empty() {
+            if out.done && !goal.is_empty() {
+                let _lock = self.gate.lock().unwrap();
+                if !self.allowed(epoch) {
+                    continue;
+                }
+                self.stop.store(true, SeqCst);
+                self.pad.release_all();
                 self.message("Готово", "Модель сообщила о выполнении задания");
                 break;
             }
@@ -539,6 +596,16 @@ async fn cancelled_plan_cannot_press_after_resume() {
     let s = Session::start(default_config(), db, req).unwrap();
     let epoch = s.epoch.load(SeqCst);
     assert!(s.cfg.pad.dry_run);
+    s.set_paused(true);
+    s.set_paused(true);
+    assert!(s.paused.load(SeqCst));
+    s.retarget(" Найти деревню ").unwrap();
+    assert_eq!(s.task(), "Найти деревню");
+    assert!(!s.allowed(epoch));
+    s.set_paused(false);
+    s.retarget("").unwrap();
+    assert_eq!(s.task(), "");
+    assert!(s.retarget(&"а".repeat(301)).is_err());
     s.pause();
     s.pause();
     let action = Step {
@@ -568,6 +635,7 @@ async fn lost_feed_releases_held_trigger() {
         pad,
         stop: Arc::new(AtomicBool::new(false)),
         paused: AtomicBool::new(false),
+        task: Mutex::default(),
         request: Request {
             game: "Test".into(),
             mode: "play".into(),

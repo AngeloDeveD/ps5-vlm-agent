@@ -1,5 +1,6 @@
 import "@fontsource-variable/manrope";
 import "./style.css";
+import { setupVoice, voicePages, setGoal } from "./voice";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -43,6 +44,9 @@ import {
   SlidersHorizontal,
   MessageCircle,
   CircleAlert,
+  Mic,
+  Headphones,
+  Volume2,
 } from "lucide";
 import { controller, drawPad, Pad } from "./pad";
 const symbols = {
@@ -84,6 +88,9 @@ const symbols = {
   SlidersHorizontal,
   MessageCircle,
   CircleAlert,
+  Mic,
+  Headphones,
+  Volume2,
 };
 const icons = () => createIcons({ icons: symbols });
 const ic = (v: string) => `<i data-lucide="${v}"></i>`;
@@ -107,6 +114,8 @@ const pages = [
   ["Статистика", "chart-no-axes-combined"],
   ["Настройки", "settings-2"],
   ["Диагностика", "stethoscope"],
+  ["Голос", "mic"],
+  ["Discord", "headphones"],
 ];
 const win = getCurrentWindow();
 const trigger = (id: number) =>
@@ -119,10 +128,10 @@ const page = (id: number, body: string) =>
   `<section id="page${id}" class="page" hidden>${body}</section>`;
 $("app").innerHTML =
   `<header><div class="brand"><img src="/sakura.svg">Sakura <span>PS5 VLM Agent</span></div><div class="drag" data-tauri-drag-region></div>
-<div class="connection"><span id="ps">Chiaki</span><span id="ai">Модель</span></div>
+<button id="micQuick" title="Голос · отключить микрофон">${ic("mic")}<span id="micStatus">Голос</span></button><div class="connection"><span id="ps">Chiaki</span><span id="ai">Модель</span></div>
 <button id="mini" title="Свернуть">${ic("minus")}</button><button id="maxi" title="Развернуть">${ic("square")}</button><button id="close" title="Закрыть">${ic("x")}</button></header>
 <div class="shell"><aside><nav>${pages.map(([t, i], n) => `<button id="nav${n}">${ic(i)}${t}</button>`).join("")}</nav>
-<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.0.0</small></div></div></aside>
+<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.1.0</small></div></div></aside>
 <main><div class="bar"><h1 id="heading">Главная</h1><div class="grow"></div><div class="selector">${ic("gamepad-2")}<select id="game" aria-label="Профиль игры"><option>Универсальный</option></select></div>
 <div class="selector">${ic("radio")}<select id="mode" aria-label="Режим"><option value="demo">Демонстрация</option><option value="observe">Наблюдение</option><option value="play">Автономная игра</option></select></div></div>
 <section id="page0" class="page home"><div class="left">
@@ -138,7 +147,7 @@ $("app").innerHTML =
 <div id="feed"></div><small id="sessionState">Готов к запуску</small></article>
 <article class="command"><select id="policy" aria-label="Тип цели"><option value="free">Свободная игра</option><option value="task">Задание</option></select>
 <input id="goal" maxlength="300" placeholder="Введи задание для ИИ…" aria-label="Задание">
-<button id="go" class="primary">${ic("play")}Старт</button><button id="stop" title="Стоп · F12" disabled>${ic("square")}</button></article>
+<button id="replaceGoal" hidden title="Изменить цель">${ic("send")}</button><button id="go" class="primary">${ic("play")}Старт</button><button id="stop" title="Стоп · F12" disabled>${ic("square")}</button></article>
 </section>
 ${page(
   1,
@@ -182,7 +191,7 @@ ${page(
 <progress id="progress" hidden></progress><div id="checks"></div><p id="checkStatus"></p>`,
   ),
 )}
-</main></div><div id="toast" hidden></div>`;
+${voicePages}</main></div><div id="toast" hidden></div>`;
 icons();
 let toastTimer = 0;
 function notify(t: unknown) {
@@ -196,6 +205,7 @@ function click(id: string, fn: () => unknown) {
 }
 type Note = { kind: string; text: string; id: number; at: string };
 type Status = {
+  task?: string;
   running: boolean;
   paused: boolean;
   mode: string;
@@ -389,14 +399,33 @@ click("go", async () => {
   if (running) await invoke("control", { pause: true });
   else await begin(mode());
 });
+click("replaceGoal", async () => {
+  const goal = input("goal").value.trim();
+  if (!goal && select("policy").value === "task") throw Error("Введи задание");
+  notify(await setGoal(goal));
+});
+input("goal").onkeydown = (e) => {
+  if (e.key === "Enter" && running && !$("replaceGoal").hidden)
+    $("replaceGoal").click();
+};
+let appliedTask: string | undefined;
 click("stop", () => invoke("control", { pause: false }));
 click("learn", () => begin("learn"));
 const controlState = (s: Status) => {
+  if (s.running && s.task !== appliedTask) {
+    appliedTask = s.task;
+    input("goal").value = s.task || "";
+    select("policy").value = s.task ? "task" : "free";
+  }
+  if (!s.running) appliedTask = undefined;
   if (s.running !== running || !!s.paused !== paused) {
     running = s.running;
     paused = !!s.paused;
-    for (const id of ["mode", "game", "policy", "goal", "learn", "create"])
+    for (const id of ["mode", "game", "learn", "create"])
       input(id).disabled = running;
+    const live = running && ["demo", "play"].includes(s.mode);
+    input("policy").disabled = input("goal").disabled = running && !live;
+    $("replaceGoal").hidden = !live;
     input("stop").disabled = !running;
     $("go").innerHTML =
       running && !paused
@@ -596,6 +625,7 @@ async function init() {
   input("model").value = conf.model;
   input("projector").value = conf.projector;
   await profile(latestGame);
+  void setupVoice(notify, () => show(7)).catch(notify);
   void poll();
   void video();
   void metrics();

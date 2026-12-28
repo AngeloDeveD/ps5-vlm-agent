@@ -58,7 +58,10 @@ try {
     { timeout: 13000 },
   );
   await sleep(450);
-  await p.screenshot({ path: join(tmpdir(), "sakura-preview.png") });
+  await p.screenshot({
+    scale: "css",
+    path: join(tmpdir(), "sakura-preview.png"),
+  });
   await p.click("#padFull");
   await p.waitForFunction(() => document.fullscreenElement?.id === "padCard");
   await p.click("#padFull");
@@ -70,6 +73,50 @@ try {
   await p.waitForFunction(
     () => document.querySelector("#pressed").textContent === "Нет нажатий",
   );
+  await p.click("#nav7");
+  await p.waitForFunction(
+    () => document.getElementById("root").value.length > 0,
+  );
+  await p.fill("#utterance", "Сакура, пауза");
+  await p.click("#submitVoice");
+  await p.waitForSelector("#lines div");
+  await p.fill("#utterance", "Сакура, найди деревню");
+  await p.click("#submitVoice");
+  await p.waitForFunction(
+    () => document.querySelector("#goal").value === "найди деревню",
+  );
+  await p.waitForFunction(() =>
+    document.querySelector("#go").textContent.includes("Продолжить"),
+  );
+  async function checkCards(id) {
+    await p.locator(id).evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await sleep(300);
+    const clipped = await p
+      .locator(id + " .content")
+      .evaluateAll((cards) =>
+        cards.some(
+          (c) =>
+            c.scrollHeight > c.clientHeight + 2 ||
+            c.scrollWidth > c.clientWidth + 2,
+        ),
+      );
+    assert(!clipped, "Clipped settings in " + id);
+  }
+  await checkCards("#page7");
+  await p.screenshot({
+    scale: "css",
+    path: join(tmpdir(), "sakura-voice.png"),
+  });
+  await p.click("#nav8");
+  await p.waitForSelector("#connect");
+  await checkCards("#page8");
+  await p.screenshot({
+    scale: "css",
+    path: join(tmpdir(), "sakura-discord.png"),
+  });
+  await p.click("#nav0");
   await p.click("#stop");
   await p.waitForFunction(() =>
     document.querySelector("#go").textContent.includes("Старт"),
