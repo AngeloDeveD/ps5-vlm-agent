@@ -1,0 +1,12 @@
+# Provisional bindings. Read the current layout in game.
+"menu.confirm"="cross"
+"menu.back"="circle"
+"menu.pause"="options"
+"foot.jump"="cross"
+"foot.run"="l3"
+"foot.inventory"="triangle"
+"foot.use"="l2"
+"foot.mine"="r2"
+"combat.attack"="r2"
+"foot.next"="r1"
+"foot.previous"="l1"

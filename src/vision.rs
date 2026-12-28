@@ -5,11 +5,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
-use image::{Rgb, RgbImage};
+use image::RgbImage;
 use std::time::{Duration, Instant};
 
 /// Режим подготовки зрения:
-/// - `Standard`: общий кадр 336x336 + «лупы» миникарты и HUD в верхних углах.
+/// - `Standard`: общий кадр 448x256 с сохранением пропорций.
 /// - `HuntZoom`: вырезка центра исходного кадра 1:1 без масштабирования (Этап 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisionMode {
@@ -33,7 +33,7 @@ pub struct PreparedFrame {
     pub jpeg_bytes: usize,
 }
 
-/// Преобразует сырой RGBA-кадр в 336x336 JPEG+Base64 с «эффектом лупы» на миникарту и HUD.
+/// Преобразует сырой RGBA-кадр в 448x256 JPEG+Base64 с сохранением пропорций.
 /// Если `include_subtitles == true` и в нижней полосе обнаружен контрастный текст субтитров,
 /// дополнительно вырезает эту полосу 1:1 без потери резкости.
 pub fn prepare_frame(
@@ -57,48 +57,41 @@ pub fn prepare_frame(
         rgb_buf.push(chunk[2]);
     }
 
-    let full_img = RgbImage::from_raw(raw.width, raw.height, rgb_buf)
-        .ok_or_else(|| anyhow!("Несовпадение размера буфера кадра {}x{}", raw.width, raw.height))?;
+    let full_img = RgbImage::from_raw(raw.width, raw.height, rgb_buf).ok_or_else(|| {
+        anyhow!(
+            "Несовпадение размера буфера кадра {}x{}",
+            raw.width,
+            raw.height
+        )
+    })?;
 
-    let out_size = cfg.output_size.max(64);
-
-    let canvas = match mode {
-        VisionMode::Standard => {
-            // 1. Вырезаем миникарту и HUD из исходника 540p до сжатия
-            let minimap_crop = crop_norm(&full_img, &cfg.minimap_crop);
-            let hud_crop = crop_norm(&full_img, &cfg.hud_crop);
-
-            // 2. Быстро сжимаем основной кадр до 336x336
-            let mut base = imageops::resize(&full_img, out_size, out_size, FilterType::Triangle);
-
-            // 3. Вклеиваем «лупы» в верхние углы с тонкой контрастной рамкой
-            let inset = cfg.inset_size.min(out_size / 2);
-            if inset >= 16 {
-                let mini_zoom = imageops::resize(&minimap_crop, inset, inset, FilterType::Triangle);
-                blit_with_border(&mut base, &mini_zoom, 0, 0, Rgb([0, 230, 140]));
-
-                let hud_zoom =
-                    imageops::resize(&hud_crop, inset, inset / 2, FilterType::Triangle);
-                let hud_x = out_size.saturating_sub(inset);
-                blit_with_border(&mut base, &hud_zoom, hud_x, 0, Rgb([255, 200, 40]));
-            }
-            base
+    let out_size = cfg.output_size.clamp(160, 960);
+    let (w, h) = (out_size, (out_size * 9 / 16).next_multiple_of(16));
+    let mut canvas = RgbImage::new(w, h);
+    let scale = (w as f32 / raw.width as f32).min(h as f32 / raw.height as f32);
+    let sw = ((raw.width as f32 * scale).round() as u32).clamp(1, w);
+    let sh = ((raw.height as f32 * scale).round() as u32).clamp(1, h);
+    let scaled = imageops::resize(&full_img, sw, sh, FilterType::Triangle);
+    imageops::replace(
+        &mut canvas,
+        &scaled,
+        ((w - sw) / 2).into(),
+        ((h - sh) / 2).into(),
+    );
+    if mode == VisionMode::HuntZoom {
+        let cw = raw.width / 2;
+        let ch = raw.height / 2;
+        if cw > 0 && ch > 0 {
+            let center = imageops::crop_imm(&full_img, cw / 2, ch / 2, cw, ch).to_image();
+            let zoom = imageops::resize(&center, sw, sh, FilterType::Triangle);
+            imageops::replace(
+                &mut canvas,
+                &zoom,
+                ((w - sw) / 2).into(),
+                ((h - sh) / 2).into(),
+            );
         }
-        VisionMode::HuntZoom => {
-            // Режим «Охота»: вырезаем центр экрана 1:1 без потери резкости
-            let crop_w = out_size.min(raw.width);
-            let crop_h = out_size.min(raw.height);
-            let start_x = (raw.width - crop_w) / 2;
-            let start_y = (raw.height - crop_h) / 2;
-            let center = imageops::crop_imm(&full_img, start_x, start_y, crop_w, crop_h).to_image();
-            if crop_w == out_size && crop_h == out_size {
-                center
-            } else {
-                imageops::resize(&center, out_size, out_size, FilterType::Triangle)
-            }
-        }
-    };
-
+    }
     // Опциональный чёткий кроп полосы субтитров / SFX (режим для глухих) для «Сознания»
     let subtitles_base64_jpeg = if include_subtitles && cfg.subtitles_enabled {
         let sub_crop = crop_norm(&full_img, &cfg.subtitles_crop);
@@ -149,33 +142,6 @@ fn crop_norm(img: &RgbImage, rect: &NormRect) -> RgbImage {
         .min(img.height().saturating_sub(y).max(1));
 
     imageops::crop_imm(img, x, y, cw, ch).to_image()
-}
-
-fn blit_with_border(dst: &mut RgbImage, src: &RgbImage, ox: u32, oy: u32, border_color: Rgb<u8>) {
-    let sw = src.width();
-    let sh = src.height();
-    let dw = dst.width();
-    let dh = dst.height();
-
-    for y in 0..sh {
-        let ty = oy + y;
-        if ty >= dh {
-            break;
-        }
-        for x in 0..sw {
-            let tx = ox + x;
-            if tx >= dw {
-                break;
-            }
-            let is_border = x == 0 || y == 0 || x + 1 == sw || y + 1 == sh;
-            let px = if is_border {
-                border_color
-            } else {
-                *src.get_pixel(x, y)
-            };
-            dst.put_pixel(tx, ty, px);
-        }
-    }
 }
 
 /// Быстрая оценка стандартного отклонения яркости по сетке (шаг 4px) —

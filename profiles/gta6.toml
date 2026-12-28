@@ -1,0 +1,10 @@
+# Provisional bindings. Read the current layout in game.
+"menu.confirm"="cross"
+"menu.back"="circle"
+"menu.pause"="options"
+"vehicle.accelerate"="r2"
+"vehicle.brake"="l2"
+"foot.interact"="triangle"
+"foot.run"="cross"
+"combat.aim"="l2"
+"combat.attack"="r2"

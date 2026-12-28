@@ -36,7 +36,9 @@ pub fn spawn_capture(cfg: CaptureConfig, shutdown: Arc<AtomicBool>) -> Result<Fr
     #[cfg(not(windows))]
     {
         let _ = (cfg, tx, shutdown);
-        warn!("Модуль windows-capture активен только на Windows. Сборка выполнена в режиме заглушки.");
+        warn!(
+            "Модуль windows-capture активен только на Windows. Сборка выполнена в режиме заглушки."
+        );
     }
 
     Ok(rx)
@@ -139,6 +141,7 @@ mod windows_impl {
         }
 
         fn on_closed(&mut self) -> std::result::Result<(), Self::Error> {
+            let _ = self.tx.send(None);
             warn!("Окно Chiaki-ng закрыто — сессия захвата завершена.");
             Ok(())
         }

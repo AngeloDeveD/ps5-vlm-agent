@@ -1,0 +1,22 @@
+{
+  "cuda": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-cuda-13.5-x64.zip",
+    "sha": "587ec596e095bfdfa796197e47a8cd7116e580bf654d853f46fa5dd6e4efe70e"
+  },
+  "runtime": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/cudart-llama-bin-win-cuda-13.5-x64.zip",
+    "sha": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+  },
+  "vulkan": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-win-vulkan-x64.zip",
+    "sha": "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07"
+  },
+  "chiaki": {
+    "url": "https://github.com/chiaki-ng/chiaki-ng/releases/download/v1.10.1/chiaki-ng-win_x64-MSYS2-installer.exe",
+    "sha": "9d28078a91f544e50748e6f59ee3f0972ac3197874516ed5e4830d4b3983d349"
+  },
+  "vigem": {
+    "url": "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe",
+    "sha": "89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A"
+  }
+}

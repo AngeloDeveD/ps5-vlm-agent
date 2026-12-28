@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PS5 VLM Agent",
+  "version": "2.0.0",
+  "identifier": "dev.angelodeved.sakura",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist",
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Sakura · PS5 VLM Agent",
+        "decorations": false,
+        "width": 1320,
+        "height": 832,
+        "minWidth": 980,
+        "minHeight": 650,
+        "backgroundColor": "#fff7fa"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' asset: blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "resources": { "../scripts/": "scripts/" },
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": {
+        "languages": ["Russian", "English"],
+        "installerHooks": "hooks.nsh",
+        "installMode": "currentUser"
+      }
+    }
+  }
+}
