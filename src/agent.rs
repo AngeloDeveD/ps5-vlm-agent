@@ -1,4 +1,3 @@
-#[cfg(test)]
 use crate::ps5_pad::PadState;
 use crate::{
     capture::{spawn_capture, FrameReceiver, RawFrame},
@@ -45,7 +44,11 @@ pub struct Report {
     pub target: Option<[f32; 2]>,
     pub fps: u32,
 }
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Session {
+    id: u64,
+    pub input_acks: AtomicU64,
     pub request: Request,
     pub db: Arc<Memory>,
     pub stop: Arc<AtomicBool>,
@@ -77,15 +80,17 @@ impl Session {
         ensure!(
             matches!(
                 req.mode.as_str(),
-                "demo" | "observe" | "play" | "learn" | "scan"
+                "demo" | "observe" | "play" | "learn" | "scan" | "padtest" | "padclick"
             ),
             "Неизвестный режим"
         );
         ensure!(req.goal.len() <= 1024, "Слишком длинное задание");
         let demo = req.mode == "demo";
-        if !matches!(req.mode.as_str(), "play" | "scan") {
-            cfg.pad.dry_run = true
-        }
+        let manual = matches!(req.mode.as_str(), "padtest" | "padclick");
+        // Chiaki reads a real pad itself. A second virtual pad would duplicate input.
+        let output = matches!(req.mode.as_str(), "play" | "scan" | "padclick")
+            || (req.mode == "padtest" && remote.is_some());
+        cfg.pad.dry_run |= !output;
         let stop = Arc::new(AtomicBool::new(false));
         let mut sender = None;
         let frame = if demo {
@@ -108,6 +113,8 @@ impl Session {
             request: req,
             report: Mutex::new(Report::default()),
             paused: AtomicBool::new(false),
+            id: NEXT_ID.fetch_add(1, SeqCst),
+            input_acks: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
             gate: Mutex::new(()),
             vision: Mutex::new(vec![]),
@@ -128,7 +135,7 @@ impl Session {
         if !demo && !me.cfg.pad.dry_run {
             tokio::spawn(async move {
                 let r = if let Some(link) = remote {
-                    link.pad(rx, &s.stop).await
+                    link.pad(rx, &s.stop, manual, &s.input_acks).await
                 } else {
                     ps5_pad::run_pad_loop(s.cfg.pad.clone(), rx, s.stop.clone()).await
                 };
@@ -140,6 +147,10 @@ impl Session {
         }
         let s = me.clone();
         tokio::spawn(async move { s.monitor().await });
+        if manual {
+            // No planner, model, automatic button sequence or profile scan.
+            return Ok(me);
+        }
         let s = me.clone();
         tokio::spawn(async move {
             let result = if demo {
@@ -155,6 +166,28 @@ impl Session {
         });
         Ok(me)
     }
+    pub fn manual(&self) -> bool {
+        matches!(self.request.mode.as_str(), "padtest" | "padclick")
+    }
+    pub fn input_token(&self) -> Option<String> {
+        let epoch = self.epoch.load(SeqCst);
+        (self.manual() && self.allowed(epoch) && self.latest().is_some())
+            .then(|| format!("{}-{}", self.id, epoch))
+    }
+    pub fn user_input(&self, token: &str, state: PadState) -> bool {
+        let _guard = self.gate.lock().unwrap();
+        if self.input_token().as_deref() != Some(token) {
+            return false;
+        }
+        // A stalled or closed WebView must never hold an input.
+        if state == PadState::neutral() {
+            self.pad.release_all();
+        } else {
+            self.pad.set_for(state, Duration::from_millis(85));
+        }
+        true
+    }
+
     pub fn lock_context(&self, id: &str) -> Result<()> {
         ensure!(
             matches!(self.request.mode.as_str(), "play" | "demo"),
@@ -249,8 +282,10 @@ impl Session {
     }
     pub fn message(&self, kind: &str, text: &str) {
         tracing::info!("{kind} · {text}");
-        if let Err(e) = self.db.note(&self.request.game, kind, text) {
-            tracing::warn!("{e}")
+        if !self.manual() {
+            if let Err(e) = self.db.note(&self.request.game, kind, text) {
+                tracing::warn!("{e}")
+            }
         }
         self.report.lock().unwrap().status = text.into();
     }
@@ -816,6 +851,8 @@ async fn cancelled_plan_cannot_press_after_resume() {
     let s = Session::start(default_config(), db, req).unwrap();
     let epoch = s.epoch.load(SeqCst);
     assert!(s.cfg.pad.dry_run);
+    assert!(s.input_token().is_none());
+    assert!(!s.user_input("", PadState::neutral()));
     s.set_paused(true);
     s.set_paused(true);
     assert!(s.paused.load(SeqCst));
@@ -864,6 +901,8 @@ async fn lost_feed_releases_held_trigger() {
         },
         report: Mutex::default(),
         db: Arc::new(Memory::open(std::path::Path::new(":memory:")).unwrap()),
+        id: NEXT_ID.fetch_add(1, SeqCst),
+        input_acks: AtomicU64::new(0),
         epoch: AtomicU64::new(0),
         gate: Mutex::new(()),
         vision: Mutex::default(),
@@ -956,6 +995,8 @@ mod flow_tests {
             },
             report: Mutex::default(),
             db: Arc::new(Memory::open(std::path::Path::new(":memory:")).unwrap()),
+            id: NEXT_ID.fetch_add(1, SeqCst),
+            input_acks: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
             gate: Mutex::new(()),
             vision: Mutex::default(),

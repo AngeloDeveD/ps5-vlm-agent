@@ -1,5 +1,13 @@
 import "@fontsource-variable/manrope";
 import "./style.css";
+import {
+  testPanel,
+  setupTest,
+  resetTest,
+  updateTest,
+  testOptions,
+  seenFrame,
+} from "./manual";
 import { connectionPage, initConnection, source } from "./connection";
 import {
   Layout,
@@ -141,9 +149,9 @@ $("app").innerHTML =
 <button id="micQuick" title="Голос · отключить микрофон">${ic("mic")}<span id="micStatus">Голос</span></button><div class="connection"><span id="ps">Chiaki</span><span id="ai">Модель</span></div>
 <button id="mini" title="Свернуть">${ic("minus")}</button><button id="maxi" title="Развернуть">${ic("square")}</button><button id="close" title="Закрыть">${ic("x")}</button></header>
 <div class="shell"><aside><nav>${pages.map(([t, i], n) => `<button id="nav${n}">${ic(i)}${t}</button>`).join("")}</nav>
-<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.3.0</small></div></div></aside>
+<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.3.1</small></div></div></aside>
 <main><div class="bar"><h1 id="heading">Главная</h1><div class="grow"></div><div class="selector">${ic("gamepad-2")}<select id="game" aria-label="Профиль игры"><option>Универсальный</option></select></div>
-<div class="selector">${ic("radio")}<select id="mode" aria-label="Режим"><option value="demo">Демонстрация</option><option value="observe">Наблюдение</option><option value="play">Автономная игра</option></select></div></div>
+<div class="selector">${ic("radio")}<select id="mode" aria-label="Режим"><option value="demo">Демонстрация</option><option value="observe">Наблюдение</option><option value="padtest">Проверка геймпада</option><option value="play">Автономная игра</option></select></div></div>
 <section id="page0" class="page home"><div class="left">
 <article class="stream" id="screen"><img class="art" id="scenery" src="/summit.svg" alt=""><img id="frame" alt="Видео PS5" hidden>
 <div id="waiting" hidden>Ожидание видео PS5</div>
@@ -152,10 +160,10 @@ $("app").innerHTML =
 <div class="metrics"><span>${ic("activity")}<b id="fps">—</b> FPS</span><span>${ic("zap")}<b id="delay">—</b> мс</span><span>${ic("cpu")} GPU <b id="gpu">—</b></span><span>${ic("hard-drive")} VRAM <b id="vram">—</b></span></div>
 </article>
 <article class="controller" id="padCard"><div class="head">${ic("gamepad-2")}<h2>Геймпад</h2><span class="grow"></span><span id="pressed">Нет нажатий</span><button id="padFull" title="Увеличить геймпад">${ic("maximize")}</button></div><div class="device">${trigger(0)}${controller}${trigger(1)}</div></article></div>
-<article class="activity"><div class="head">${ic("sparkles")}<h2>Активность ИИ</h2><span class="grow"></span><button id="logs" title="История сессий">${ic("history")}</button></div>
+${testPanel}<article class="activity" id="aiActivity"><div class="head">${ic("sparkles")}<h2>Активность ИИ</h2><span class="grow"></span><button id="logs" title="История сессий">${ic("history")}</button></div>
 <div class="goal"><span>${ic("target")}Текущая цель</span><strong id="objective">Свободная игра</strong></div>
 ${indicator}<div id="feed"></div><small id="sessionState">Готов к запуску</small></article>
-<article class="command"><select id="policy" aria-label="Тип цели"><option value="free">Свободная игра</option><option value="task">Задание</option></select>
+<article class="command"><span id="manualHint" hidden>Без ИИ · нажатия могут управлять PS5</span><select id="policy" aria-label="Тип цели"><option value="free">Свободная игра</option><option value="task">Задание</option></select>
 <input id="goal" maxlength="300" placeholder="Введи задание для ИИ…" aria-label="Задание">
 <button id="replaceGoal" hidden title="Изменить цель">${ic("send")}</button><button id="go" class="primary">${ic("play")}Старт</button><button id="stop" title="Стоп · F12" disabled>${ic("square")}</button></article>
 </section>
@@ -230,6 +238,7 @@ type Profile = {
   games: string[];
   layout: Layout;
 };
+let pending = false;
 let current = 0,
   running = false,
   paused = false,
@@ -244,8 +253,12 @@ let current = 0,
   latestGame = localStorage.game || "Универсальный";
 const game = () => select("game").value;
 const mode = () => select("mode").value;
+const testing = () => mode() === "padtest";
 function show(n: number) {
+  if (n !== 0 && current === 0 && testing() && running)
+    void invoke("control", { pause: false });
   current = n;
+  if (n === 0 && testing()) testOptions();
   pages.forEach(([t], i) => {
     $("page" + i).hidden = i !== n;
     $("nav" + i).classList.toggle("active", n === i);
@@ -327,6 +340,22 @@ click("create", async () => {
 initLayouts(game, profile, begin, notify);
 function clearSession() {
   hasSession = false;
+  const test = testing();
+  $("page0").classList.toggle("testing", test);
+  $("aiActivity").hidden = test;
+  $("testPanel").hidden = $("manualHint").hidden = !test;
+  $("waiting").textContent = test
+    ? "Ожидание трансляции PS5"
+    : "Ожидание видео PS5";
+  if (test) {
+    vision = false;
+    $("vision").classList.remove("selected");
+    resetTest();
+    testOptions();
+  }
+  $("frame").removeAttribute("src");
+  if (frameUrl) URL.revokeObjectURL(frameUrl);
+  frameUrl = "";
   label("fps", "—");
   label("delay", "—");
   $("reticle").hidden = true;
@@ -348,7 +377,7 @@ function display(video: boolean) {
       : video
         ? vision
           ? "ВХОД МОДЕЛИ"
-          : source().toUpperCase() + " · LIVE"
+          : source().toUpperCase() + (testing() ? " · РУЧНОЙ ТЕСТ" : " · LIVE")
         : "НЕТ СИГНАЛА",
   );
   $("ps").classList.toggle("connected", video);
@@ -362,22 +391,34 @@ select("policy").onchange = () => {
   else input("goal").focus();
 };
 async function begin(m: string) {
+  if (pending || running) return;
   const goal =
-    select("policy").value === "task" ? input("goal").value.trim() : "";
+    m !== "padtest" && select("policy").value === "task"
+      ? input("goal").value.trim()
+      : "";
   if (!goal && select("policy").value === "task" && m === "play")
     throw Error("Введи задание");
   if (m === "learn" || m === "scan") select("mode").value = "observe";
   clearSession();
-  await invoke("start", {
-    req: {
-      mode: m,
-      goal,
-      game: game(),
-      delay: Number(input("demoDelay").value) || 700,
-    },
-  });
-  hasSession = true;
-  show(0);
+  pending = true;
+  select("mode").disabled = select("padSource").disabled = true;
+  try {
+    await invoke("start", {
+      req: {
+        mode: m === "padtest" ? select("padSource").value : m,
+        goal,
+        game: game(),
+        delay: Number(input("demoDelay").value) || 700,
+      },
+    });
+    hasSession = true;
+    show(0);
+    controlState(await invoke<Status>("status"));
+  } finally {
+    pending = false;
+    select("mode").disabled = running;
+    select("padSource").disabled = running;
+  }
 }
 click("go", async () => {
   if (running) await invoke("control", { pause: true });
@@ -396,7 +437,7 @@ let appliedTask: string | undefined;
 click("stop", () => invoke("control", { pause: false }));
 click("learn", () => begin("learn"));
 const controlState = (s: Status) => {
-  if (s.running && s.task !== appliedTask) {
+  if (!testing() && s.running && s.task !== appliedTask) {
     appliedTask = s.task;
     input("goal").value = s.task || "";
     select("policy").value = s.task ? "task" : "free";
@@ -428,7 +469,15 @@ const controlState = (s: Status) => {
         : ic("play") + (paused && running ? "Продолжить" : "Старт");
     icons();
   }
-  drawPad(s.pad);
+  if (testing()) {
+    if (!pending) updateTest(s, current === 0 && hasSession);
+    if (
+      !s.running &&
+      hasSession &&
+      (!s.report?.status || s.report.status === "Изображение PS5 получено")
+    )
+      label("testState", "Тест остановлен");
+  } else drawPad(s.pad);
   report = s.report;
   displayContext(hasSession ? report : undefined, running, s.mode);
   if (!hasSession) return;
@@ -471,14 +520,19 @@ async function video() {
   try {
     if (running && mode() !== "demo" && current === 0 && !paused) {
       const data = await invoke<ArrayBuffer>("picture", { vision });
-      if (data.byteLength) {
+      if (data.byteLength && hasSession && running && !paused) {
         const old = frameUrl;
         frameUrl = URL.createObjectURL(
           new Blob([data], { type: "image/jpeg" }),
         );
         const img = $<HTMLImageElement>("frame");
         img.src = frameUrl;
-        await img.decode().catch(() => {});
+        await img
+          .decode()
+          .then(() => {
+            if (testing() && img.src === frameUrl) seenFrame();
+          })
+          .catch(() => {});
         if (old) URL.revokeObjectURL(old);
       }
     }
@@ -487,7 +541,7 @@ async function video() {
   }
 }
 setInterval(async () => {
-  if (!hasSession) return;
+  if (!hasSession || testing()) return;
   const notes = await invoke<Note[]>("history", { game: game(), live: true });
   const key = String(notes[0]?.id ?? 0);
   if (lastSeen !== key) {
@@ -615,6 +669,7 @@ function component(line: string) {
   el.innerHTML = `<b>${safe(name)}</b><span>${safe(parts.join(" "))}</span>`;
 }
 async function init() {
+  setupTest();
   show(0);
   clearSession();
   await listen<string>("component", (e) => component(e.payload));
@@ -627,9 +682,14 @@ async function init() {
   input("projector").value = conf.projector;
   await initConnection(
     () => show(0),
-    async () => {
-      select("mode").value = "observe";
-      await begin("observe");
+    async (test) => {
+      if (running || pending) throw Error("Останови сессию");
+      select("mode").value = test ? "padtest" : "observe";
+      if (test) {
+        select("padSource").value = "padtest";
+        clearSession();
+        show(0);
+      } else await begin("observe");
     },
   );
   await profile(latestGame);

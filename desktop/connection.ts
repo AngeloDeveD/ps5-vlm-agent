@@ -38,12 +38,12 @@ export const connectionPage = `<article class="content" id="linkPanel">
 <div class="row" id="remoteAddress" hidden><input id="linkHost" aria-label="IP консоли" placeholder="IP консоли, например 192.168.1.40"><button id="findPS"><i data-lucide="search"></i>Найти сессию</button></div>
 <div class="row"><button id="saveLink" class="primary">Сохранить</button>
 <button id="testLink"><i data-lucide="eye"></i>Сохранить и проверить видео</button>
-<button id="skipLink">Перейти на главную</button></div>
+<button title="Сохранить выбор и открыть ручной тест" id="testPadLink"><i data-lucide="gamepad-2"></i>Проверить геймпад</button><button id="skipLink">Перейти на главную</button></div>
 <div id="linkNote" role="status"></div>
 </article>`;
 export async function initConnection(
   home: () => void,
-  observe: () => Promise<void>,
+  observe: (test: boolean) => Promise<void>,
 ) {
   const host = el("linkHost") as HTMLInputElement;
   const note = (msg: string) => (el("linkNote").textContent = msg);
@@ -151,8 +151,13 @@ export async function initConnection(
   el("testLink").onclick = () =>
     void run(async () => {
       await save();
-      await observe();
+      await observe(false);
     }, "Проверяю…");
+  el("testPadLink").onclick = () =>
+    void run(async () => {
+      await save();
+      await observe(true);
+    }, "Сохраняю…");
   el("skipLink").onclick = home;
   el("chiaki").onclick = () => choose("chiaki");
   el("ps5upload").onclick = () => choose("ps5upload");

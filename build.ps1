@@ -26,6 +26,7 @@ if(!(Test-Path $vs) -or !(& $vs -products '*' -prerelease -requires Microsoft.Vi
 Invoke-Checked npm.cmd ci --no-fund --no-audit
 Invoke-Checked npm.cmd ci --prefix companion --ignore-scripts --no-audit --no-fund
 Invoke-Checked "$PSScriptRoot\companion\node_modules\node-win-x64\bin\node.exe" --test tests/voice.mjs
+Invoke-Checked node.exe --test tests/manual.mjs
 Invoke-Checked cargo.exe test --release --locked -p ps5-vlm-agent
 Invoke-Checked cargo.exe build --release --locked -p ps5-vlm-agent
 if($SkipBundle){
