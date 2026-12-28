@@ -64,7 +64,15 @@ pub fn default_config() -> AppConfig {
 }
 
 impl Session {
-    pub fn start(mut cfg: AppConfig, db: Arc<Memory>, req: Request) -> Result<Arc<Self>> {
+    pub fn start(cfg: AppConfig, db: Arc<Memory>, req: Request) -> Result<Arc<Self>> {
+        Self::start_link(cfg, db, req, None)
+    }
+    pub fn start_link(
+        mut cfg: AppConfig,
+        db: Arc<Memory>,
+        req: Request,
+        remote: Option<crate::ps5upload::Remote>,
+    ) -> Result<Arc<Self>> {
         game_name(&req.game)?;
         ensure!(
             matches!(
@@ -79,8 +87,13 @@ impl Session {
             cfg.pad.dry_run = true
         }
         let stop = Arc::new(AtomicBool::new(false));
+        let mut sender = None;
         let frame = if demo {
             None
+        } else if remote.is_some() {
+            let (tx, rx) = tokio::sync::watch::channel(None);
+            sender = Some(tx);
+            Some(rx)
         } else {
             Some(spawn_capture(cfg.capture.clone(), stop.clone())?)
         };
@@ -100,9 +113,25 @@ impl Session {
             vision: Mutex::new(vec![]),
         });
         let s = me.clone();
-        if !me.cfg.pad.dry_run {
+        if let (Some(link), Some(tx)) = (remote.clone(), sender) {
+            let owner = me.clone();
             tokio::spawn(async move {
-                let r = ps5_pad::run_pad_loop(s.cfg.pad.clone(), rx, s.stop.clone()).await;
+                if let Err(e) = link
+                    .video(&tx, &owner.stop, owner.cfg.capture.max_capture_fps)
+                    .await
+                {
+                    owner.halt();
+                    owner.message("Видео", &format!("PS5Upload · {e:#}"));
+                }
+            });
+        }
+        if !demo && !me.cfg.pad.dry_run {
+            tokio::spawn(async move {
+                let r = if let Some(link) = remote {
+                    link.pad(rx, &s.stop).await
+                } else {
+                    ps5_pad::run_pad_loop(s.cfg.pad.clone(), rx, s.stop.clone()).await
+                };
                 if let Err(e) = r {
                     s.message("Ошибка", &format!("Геймпад: {e:#}"));
                 }
@@ -250,7 +279,7 @@ impl Session {
                     last = Some(f.captured_at)
                 }
                 if stale {
-                    self.message("Видео", "Изображение Chiaki получено");
+                    self.message("Видео", "Изображение PS5 получено");
                     stale = false;
                 }
             } else if self.frame.is_some() {
@@ -425,7 +454,7 @@ impl Session {
         let mut scanned = std::collections::BTreeSet::new();
         let mut pending: Option<(String, Action)> = None;
         let llm = Client::new(self.cfg.llm.clone())?;
-        self.message("Сессия", "Ожидание окна Chiaki");
+        self.message("Сессия", "Ожидание видео PS5");
         let mut last = None;
         let mut errors = 0;
         let mut prev: Option<[u8; 1024]> = None;

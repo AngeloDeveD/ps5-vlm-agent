@@ -1,7 +1,7 @@
 // Exercise the packaged WebView2 with real IPC and a temporary data directory.
 import { chromium } from "playwright-core";
 import { spawn } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { strict as assert } from "node:assert";
@@ -44,6 +44,40 @@ try {
     ctx.pages()[0] || (await ctx.waitForEvent("page", { timeout: 6000 }));
   p.setDefaultTimeout(6000);
   p.on("pageerror", (e) => console.error(e));
+  await p.waitForSelector("#page9");
+  await p.waitForSelector("#ps5upload:enabled", { timeout: 15000 });
+  await p.click("#ps5upload");
+  await p.waitForSelector("#linkHost:enabled", { timeout: 15000 });
+  await p.fill("#linkHost", "invalid");
+  await p.click("#saveLink");
+  await p.waitForFunction(() =>
+    document.querySelector("#linkNote").textContent.includes("Укажите IP"),
+  );
+  await p.fill("#linkHost", "192.0.2.7");
+  await p.click("#saveLink");
+  await p.waitForFunction(
+    () => document.querySelector("#ps").textContent === "PS5Upload",
+  );
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "link.json"), "utf8")), {
+    provider: "ps5upload",
+    host: "192.0.2.7",
+  });
+  if (process.env.SAKURA_CHECK_RELEASES === "1") {
+    await p.click("#checkClient");
+    await p.waitForSelector("#checkClient:enabled", { timeout: 30000 });
+    assert.match(await p.innerText("#clientLatest"), /^\d+\.\d+\.\d+$/);
+  }
+  await p.screenshot({
+    scale: "css",
+    path: join(tmpdir(), "sakura-connect.png"),
+  });
+  await p.click("#chiaki");
+  await p.waitForSelector("#saveLink:enabled", { timeout: 15000 });
+  await p.click("#saveLink");
+  await p.waitForFunction(
+    () => document.querySelector("#ps").textContent === "Chiaki-ng",
+  );
+  await p.click("#skipLink");
   await p.waitForSelector("#go");
   assert.equal(await p.locator("svg.outline [data-bit]").count(), 16);
   await p.waitForFunction(
@@ -81,6 +115,13 @@ try {
     () => document.querySelector("#ctxScore").textContent === "Вручную",
   );
   await p.selectOption("#ctxLock", "");
+  await p.click("#nav9");
+  await p.click("#saveLink");
+  await p.waitForFunction(() =>
+    document
+      .querySelector("#linkNote")
+      .textContent.includes("остановите сессию"),
+  );
   await p.click("#nav7");
   await p.waitForFunction(
     () => document.getElementById("root").value.length > 0,
@@ -199,7 +240,7 @@ try {
     assert.match(await p.innerText("#toast"), /модель/);
   }
   console.log(
-    "Window, demo, controls, pages, diagnostics, bindings and missing-model guard OK",
+    "Window, connection wizard, demo, controls, pages, diagnostics, bindings and missing-model guard OK",
   );
   await p.click("#close");
 } finally {

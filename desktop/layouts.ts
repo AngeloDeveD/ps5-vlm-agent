@@ -13,7 +13,7 @@ export type Layout = {
 };
 export const editor = `<article class="content gamesCard">
 <div class="row"><h2 class="grow">Профиль управления</h2><input id="newGame" placeholder="Новая игра"><button id="create"><i data-lucide="plus"></i>Создать</button></div>
-<div class="scanBar"><div><b>Изучение управления</b><small>Открой назначения кнопок в Chiaki. Проверь результат после сканирования.</small></div>
+<div class="scanBar"><div><b>Изучение управления</b><small>Открой назначения кнопок в игре. Проверь результат после сканирования.</small></div>
 <button id="learn" title="Одна страница без нажатий"><i data-lucide="scan-eye"></i>Изучить экран</button>
 <button id="scan" class="primary">Сканировать страницы</button></div>
 <dialog id="scanDialog"><h2>Листать страницы управления?</h2><p>Сначала открой меню назначений в игре. Сакура сможет нажимать R1, → или ↓ для перехода к следующей странице, до 16 страниц. Ошибка распознавания может привести к нажатию в игре.</p><p>Остановка — F12. Для чтения без ввода используй «Изучить экран».</p><div class="row"><button id="cancelScan">Отмена</button><button id="confirmScan" class="primary">Начать сканирование</button></div></dialog>

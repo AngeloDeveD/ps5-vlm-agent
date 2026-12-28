@@ -1,8 +1,8 @@
 [package]
 name = "ps5-vlm-agent"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2021"
-description = "Low-latency autonomous VLM agent for PS5 via Chiaki-ng and ViGEmBus"
+description = "Low-latency autonomous VLM agent for PS5 via Chiaki-ng or PS5Upload"
 
 default-run = "sakura-cli"
 
