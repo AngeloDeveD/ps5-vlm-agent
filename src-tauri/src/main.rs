@@ -187,7 +187,7 @@ async fn start(state: State<'_, App>, req: Request) -> Api<()> {
     let v = state.settings.lock().unwrap().clone();
     cfg.capture.window_title = v.window;
     cfg.capture.max_capture_fps = v.fps;
-    if matches!(req.mode.as_str(), "play" | "learn")
+    if matches!(req.mode.as_str(), "play" | "learn" | "scan")
         && !Client::new(cfg.llm.clone()).map_err(err)?.ready().await
     {
         return Err("Сначала подключите модель на вкладке «Модели»".into());
@@ -270,8 +270,44 @@ fn profile(state: State<App>, game: String, bindings: Option<Profile>) -> Api<Va
             .note(&game, "Профиль", "Назначения сохранены")
             .map_err(err)?;
     }
-    let (keys, sources) = state.db.bindings(&game).map_err(err)?;
-    Ok(json!({"keys":keys,"sources":sources,"games":state.db.games().map_err(err)?}))
+    let layout = state.db.layout(&game).map_err(err)?;
+    Ok(json!({"layout":layout,"games":state.db.games().map_err(err)?}))
+}
+#[tauri::command]
+fn edit_layout(
+    state: State<App>,
+    game: String,
+    kind: String,
+    key: String,
+    label: Option<String>,
+    action: Option<ps5_vlm_agent::context::Action>,
+) -> Api<()> {
+    if state.session().is_some_and(|s| !s.stop.load(SeqCst)) {
+        return Err("Останови сессию для редактирования".into());
+    }
+    match kind.as_str() {
+        "mode" => state
+            .db
+            .mode(&game, &key, &label.unwrap_or_default())
+            .map_err(err)?,
+        "hide" => state.db.hide(&game, &key).map_err(err)?,
+        "save" => {
+            state
+                .db
+                .save_action(&game, &key, &action.ok_or("Не задана кнопка")?, "manual")
+                .map_err(err)?;
+        }
+        _ => return Err("Неизвестная операция".into()),
+    }
+    Ok(())
+}
+#[tauri::command]
+fn lock_context(state: State<App>, id: String) -> Api<()> {
+    state
+        .session()
+        .ok_or("Запусти сессию")?
+        .lock_context(&id)
+        .map_err(err)
 }
 #[tauri::command]
 fn metrics(state: State<App>) -> Value {
@@ -456,6 +492,8 @@ fn main() {
             picture,
             history,
             profile,
+            edit_layout,
+            lock_context,
             metrics,
             diagnose,
             setup_mode,

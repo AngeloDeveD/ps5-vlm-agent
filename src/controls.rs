@@ -25,6 +25,21 @@ pub fn button(key: &str) -> Option<u32> {
         _ => return None,
     })
 }
+fn stick(key: &str) -> Option<(usize, f32)> {
+    let (base, dir) = key.split_once('_')?;
+    let n = match base {
+        "ls" => 0,
+        "rs" => 2,
+        _ => return None,
+    };
+    match dir {
+        "up" => Some((n + 1, -1.)),
+        "down" => Some((n + 1, 1.)),
+        "left" => Some((n, -1.)),
+        "right" => Some((n, 1.)),
+        _ => None,
+    }
+}
 pub fn validate(p: &Profile) -> Result<()> {
     ensure!(p.len() <= 150, "Слишком много назначений");
     for (key, val) in p {
@@ -37,7 +52,10 @@ pub fn validate(p: &Profile) -> Result<()> {
             "Неверное имя {key}"
         );
         ensure!(
-            val.len() <= 60 && val.split('+').all(|k| button(k).is_some()),
+            val.len() <= 60
+                && val
+                    .split('+')
+                    .all(|k| button(k).is_some() || stick(k).is_some()),
             "Неизвестная комбинация {val}"
         );
     }
@@ -67,13 +85,18 @@ impl Step {
             "Некорректная ось"
         );
         let mut s = PadState::neutral();
+        let mut axes = self.axes;
         for key in &self.keys {
             let keys = profile.get(key).map(String::as_str).unwrap_or(key);
             for part in keys.split('+') {
+                if let Some((i, value)) = stick(part) {
+                    axes[i] = value;
+                    continue;
+                }
                 s.buttons |= button(part).ok_or_else(|| anyhow::anyhow!("Не назначено {part}"))?;
             }
         }
-        [s.lx, s.ly, s.rx, s.ry] = self.axes.map(axis);
+        [s.lx, s.ly, s.rx, s.ry] = axes.map(axis);
         s.l2 = if s.buttons & L2 != 0 {
             255
         } else {

@@ -1,5 +1,13 @@
 import "@fontsource-variable/manrope";
 import "./style.css";
+import {
+  Layout,
+  editor,
+  indicator,
+  initLayouts,
+  setLayout,
+  displayContext,
+} from "./layouts";
 import { setupVoice, voicePages, setGoal } from "./voice";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -131,7 +139,7 @@ $("app").innerHTML =
 <button id="micQuick" title="Голос · отключить микрофон">${ic("mic")}<span id="micStatus">Голос</span></button><div class="connection"><span id="ps">Chiaki</span><span id="ai">Модель</span></div>
 <button id="mini" title="Свернуть">${ic("minus")}</button><button id="maxi" title="Развернуть">${ic("square")}</button><button id="close" title="Закрыть">${ic("x")}</button></header>
 <div class="shell"><aside><nav>${pages.map(([t, i], n) => `<button id="nav${n}">${ic(i)}${t}</button>`).join("")}</nav>
-<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.1.0</small></div></div></aside>
+<div class="aside-foot">${ic("flower-2")}<div>Sakura <small>Версия 2.2.0</small></div></div></aside>
 <main><div class="bar"><h1 id="heading">Главная</h1><div class="grow"></div><div class="selector">${ic("gamepad-2")}<select id="game" aria-label="Профиль игры"><option>Универсальный</option></select></div>
 <div class="selector">${ic("radio")}<select id="mode" aria-label="Режим"><option value="demo">Демонстрация</option><option value="observe">Наблюдение</option><option value="play">Автономная игра</option></select></div></div>
 <section id="page0" class="page home"><div class="left">
@@ -144,21 +152,12 @@ $("app").innerHTML =
 <article class="controller" id="padCard"><div class="head">${ic("gamepad-2")}<h2>Геймпад</h2><span class="grow"></span><span id="pressed">Нет нажатий</span><button id="padFull" title="Увеличить геймпад">${ic("maximize")}</button></div><div class="device">${trigger(0)}${controller}${trigger(1)}</div></article></div>
 <article class="activity"><div class="head">${ic("sparkles")}<h2>Активность ИИ</h2><span class="grow"></span><button id="logs" title="История сессий">${ic("history")}</button></div>
 <div class="goal"><span>${ic("target")}Текущая цель</span><strong id="objective">Свободная игра</strong></div>
-<div id="feed"></div><small id="sessionState">Готов к запуску</small></article>
+${indicator}<div id="feed"></div><small id="sessionState">Готов к запуску</small></article>
 <article class="command"><select id="policy" aria-label="Тип цели"><option value="free">Свободная игра</option><option value="task">Задание</option></select>
 <input id="goal" maxlength="300" placeholder="Введи задание для ИИ…" aria-label="Задание">
 <button id="replaceGoal" hidden title="Изменить цель">${ic("send")}</button><button id="go" class="primary">${ic("play")}Старт</button><button id="stop" title="Стоп · F12" disabled>${ic("square")}</button></article>
 </section>
-${page(
-  1,
-  card(
-    "Профиль управления",
-    `<p>Открой страницу с назначениями в Chiaki и нажми «Изучить экран». Модель прочитает видимые подсказки без нажатий. Повтори для остальных страниц.</p>
-<div class="row"><input id="newGame" placeholder="Название новой игры"><button id="create">${ic("plus")}Создать</button><button id="learn" class="primary">${ic("scan-eye")}Изучить экран</button></div>
-<div id="bindings"></div><p>Введи имя действия с контекстом и кнопку или комбинацию. Ручные исправления имеют приоритет.</p>
-<div class="row"><input id="key" placeholder="foot.jump"><input id="button" placeholder="cross или l1+cross"><button id="bind">Сохранить</button></div>`,
-  ),
-)}
+${page(1, editor)}
 ${page(2, card("История сессий", `<p>Наблюдения, решения и результаты для выбранной игры. Демо не сохраняется.</p><div class="row"><input id="filter" placeholder="Найти событие…"><button id="refresh">${ic("refresh-cw")}Обновить</button></div><div id="memory"></div>`))}
 ${page(
   3,
@@ -213,6 +212,10 @@ type Status = {
   game: string;
   pad: Pad;
   report?: {
+    context: string;
+    confidence: number;
+    fixed: boolean;
+    pages: number;
     fps: number;
     latency: number;
     goal: string;
@@ -223,8 +226,7 @@ type Status = {
 };
 type Profile = {
   games: string[];
-  keys: Record<string, string>;
-  sources: Record<string, string>;
+  layout: Layout;
 };
 let current = 0,
   running = false,
@@ -305,22 +307,7 @@ async function profile(title: string, bindings?: Record<string, string>) {
   select("game").replaceChildren(...entries.map((s) => new Option(s, s)));
   select("game").value = entries.includes(title) ? title : entries[0];
   localStorage.game = game();
-  $("bindings").innerHTML = Object.entries(data.keys)
-    .map(
-      ([k, v]) =>
-        `<button><b>${safe(k)}</b><code>${safe(v)}</code><small>${data.sources[k] === "manual" ? "Вручную" : data.sources[k] === "screen" ? "С экрана" : "Шаблон"}</small>${ic("pencil")}</button>`,
-    )
-    .join("");
-  $("bindings")
-    .querySelectorAll("button")
-    .forEach(
-      (el, i) =>
-        (el.onclick = () => {
-          input("key").value = Object.keys(data.keys)[i];
-          input("button").value = Object.values(data.keys)[i];
-          input("button").focus();
-        }),
-    );
+  setLayout(game(), data.layout);
   icons();
 }
 select("game").onchange = () => {
@@ -335,12 +322,7 @@ click("create", async () => {
   input("newGame").value = "";
   clearSession();
 });
-click("bind", async () => {
-  await profile(game(), {
-    [input("key").value.trim()]: input("button").value.trim().toLowerCase(),
-  });
-  notify("Назначение сохранено");
-});
+initLayouts(game, profile, begin, notify);
 function clearSession() {
   hasSession = false;
   label("fps", "—");
@@ -382,7 +364,7 @@ async function begin(m: string) {
     select("policy").value === "task" ? input("goal").value.trim() : "";
   if (!goal && select("policy").value === "task" && m === "play")
     throw Error("Введи задание");
-  if (m === "learn") select("mode").value = "observe";
+  if (m === "learn" || m === "scan") select("mode").value = "observe";
   clearSession();
   await invoke("start", {
     req: {
@@ -419,9 +401,20 @@ const controlState = (s: Status) => {
   }
   if (!s.running) appliedTask = undefined;
   if (s.running !== running || !!s.paused !== paused) {
+    if (running && !s.running && ["learn", "scan"].includes(s.mode))
+      void profile(game()).catch(notify);
     running = s.running;
     paused = !!s.paused;
-    for (const id of ["mode", "game", "learn", "create"])
+    for (const id of [
+      "mode",
+      "game",
+      "learn",
+      "scan",
+      "create",
+      "bind",
+      "removeAction",
+      "saveMode",
+    ])
       input(id).disabled = running;
     const live = running && ["demo", "play"].includes(s.mode);
     input("policy").disabled = input("goal").disabled = running && !live;
@@ -435,6 +428,7 @@ const controlState = (s: Status) => {
   }
   drawPad(s.pad);
   report = s.report;
+  displayContext(hasSession ? report : undefined, running, s.mode);
   if (!hasSession) return;
   display(!!s.video && s.running);
   label("fps", s.video ? String(report?.fps || 0) : "—");
@@ -448,9 +442,13 @@ const controlState = (s: Status) => {
         ? "Пауза · F8 для продолжения"
         : s.mode === "demo"
           ? "Демонстрация · ввод отключён"
-          : s.video
-            ? "Идёт сессия · F12 для остановки"
-            : "Ожидание окна Chiaki",
+          : s.mode === "scan"
+            ? "Сканирую страницы · F12 для остановки"
+            : s.mode === "learn"
+              ? "Читаю экран без нажатий"
+              : s.video
+                ? "Идёт сессия · F12 для остановки"
+                : "Ожидание окна Chiaki",
   );
   const xy = report?.target;
   $("reticle").hidden = !xy || !s.video;

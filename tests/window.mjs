@@ -73,6 +73,14 @@ try {
   await p.waitForFunction(
     () => document.querySelector("#pressed").textContent === "Нет нажатий",
   );
+  await p.waitForFunction(
+    () => document.querySelector("#ctxScore").textContent === "97 %",
+  );
+  await p.selectOption("#ctxLock", "foot");
+  await p.waitForFunction(
+    () => document.querySelector("#ctxScore").textContent === "Вручную",
+  );
+  await p.selectOption("#ctxLock", "");
   await p.click("#nav7");
   await p.waitForFunction(
     () => document.getElementById("root").value.length > 0,
@@ -146,6 +154,42 @@ try {
   await p.fill("#button", "square");
   await p.click("#bind");
   await p.waitForSelector("#bindings button");
+  await p.click("#newMode");
+  await p.fill("#modeId", "minigame.fishing");
+  await p.fill("#modeLabel", "Рыбалка");
+  await p.click("#saveMode");
+  await p.waitForFunction(
+    () => document.querySelector("#groupName").textContent === "Рыбалка",
+  );
+  await p.fill("#key", "cast");
+  await p.fill("#button", "l1+cross");
+  await p.selectOption("#press", "repeat");
+  await p.fill("#holdMs", "180");
+  await p.fill("#repeatCount", "3");
+  await p.click("#bind");
+  await p.waitForSelector("#bindings button");
+  assert.match(await p.innerText("#bindings"), /180 мс × 3/);
+  await p.locator("#modeList button").first().click();
+  assert.match(await p.innerText("#bindings"), /square/);
+  await p.locator("#modeList button").last().click();
+  await p.click("#bindings button");
+  assert.equal(await p.inputValue("#key"), "minigame.fishing.cast");
+  assert.equal(await p.inputValue("#repeatCount"), "3");
+  await p.click("#scan");
+  await p.waitForSelector("#scanDialog[open]");
+  await p.click("#cancelScan");
+  await p.selectOption("#game", "GTA VI");
+  await p.waitForFunction(
+    () => document.querySelectorAll("#modeList button").length === 4,
+  );
+  await p.locator('#modeList button[title="vehicle"]').click();
+  await p.locator("#bindings button").first().click();
+  await p.locator("#page1").evaluate((el) => (el.scrollTop = 0));
+  await p.waitForSelector("#toast", { state: "hidden" });
+  await p.screenshot({
+    scale: "css",
+    path: join(tmpdir(), "sakura-contexts.png"),
+  });
   await p.click("#nav0");
   await p.waitForSelector("#toast", { state: "hidden" });
   await p.selectOption("#mode", "play");

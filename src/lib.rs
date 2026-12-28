@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod capture;
 pub mod config;
+pub mod context;
 pub mod controls;
 pub mod llm_client;
 pub mod memory;

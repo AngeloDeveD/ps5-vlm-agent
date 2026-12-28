@@ -1,0 +1,175 @@
+#contextBar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  min-width: 0;
+}
+#ctxName {
+  font-weight: 750;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#ctxScore {
+  color: var(--pink);
+  font-weight: 700;
+  white-space: nowrap;
+}
+#ctxLock {
+  padding: 6px 8px;
+  max-width: 43%;
+  font-size: 12px;
+}
+#page1 .gamesCard {
+  max-width: none;
+  padding: 22px;
+}
+.gamesCard .row h2,
+.gamesCard h3 {
+  margin: 0;
+}
+.gamesCard h3 {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+#newGame {
+  max-width: 230px;
+}
+.scanBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: linear-gradient(110deg, #fff0f6, #fff8fc);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 16px;
+  margin: 20px 0;
+}
+.scanBar div {
+  flex: 1;
+  min-width: 200px;
+}
+.scanBar small,
+.editAction small {
+  display: block;
+  margin-top: 5px;
+}
+.layouts {
+  display: grid;
+  grid-template-columns: minmax(174px, 24%) minmax(0, 1fr);
+  gap: 24px;
+}
+.layouts > div:first-child {
+  border-right: 1px solid var(--line);
+  padding-right: 18px;
+}
+.layouts > div {
+  min-width: 0;
+}
+#modeList {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  color: var(--muted);
+}
+#modeList button {
+  width: 100%;
+  min-width: 0;
+  justify-content: space-between;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 10px;
+  border: none;
+}
+#modeList button.active {
+  background: var(--selection);
+  color: var(--pink);
+}
+#modeList small {
+  background: white;
+  border-radius: 7px;
+  padding: 1px 7px;
+}
+#modeForm {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+#modeForm summary {
+  cursor: pointer;
+  color: var(--pink);
+  font-weight: 650;
+  font-size: 13px;
+}
+#modeForm input,
+#modeForm button {
+  width: 100%;
+  padding: 9px;
+}
+#modeForm button {
+  margin-top: 10px;
+}
+#page1 #bindings {
+  grid-template-columns: 1fr;
+  margin: 15px 0;
+  gap: 6px;
+  overflow: auto;
+  max-height: 260px;
+  color: var(--muted);
+}
+#page1 #bindings button {
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 10px;
+  flex-wrap: wrap;
+}
+#page1 #bindings .review small {
+  color: #bd4a0c;
+}
+#groupCode {
+  overflow-wrap: anywhere;
+}
+.editAction {
+  background: var(--bg);
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.editAction .row + .row {
+  margin-top: 10px;
+}
+.editAction .row input {
+  background: white;
+  min-width: 86px;
+}
+.editAction .row label {
+  margin: 0;
+  color: var(--muted);
+}
+.editAction .row label input {
+  min-width: 50px;
+  width: 70px;
+  padding: 9px;
+}
+.editAction small {
+  margin-top: 10px;
+}
+#clearAction {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+#scanDialog {
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  max-width: 450px;
+  padding: 24px;
+}
+#scanDialog::backdrop {
+  background: #351e3255;
+}
