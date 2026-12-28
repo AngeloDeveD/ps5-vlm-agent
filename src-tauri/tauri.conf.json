@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PS5 VLM Agent",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "identifier": "dev.angelodeved.sakura",
   "build": {
     "beforeBuildCommand": "npm run build",

@@ -3,6 +3,7 @@ use crate::ps5_pad::PadState;
 use crate::{
     capture::{spawn_capture, FrameReceiver, RawFrame},
     config::AppConfig,
+    context::{mode_of, valid_mode, Action, Pages, Timing},
     controls::Step,
     llm_client::Client,
     memory::{game_name, Memory},
@@ -31,6 +32,10 @@ pub struct Request {
 }
 #[derive(Default, Clone, Serialize)]
 pub struct Report {
+    pub context: String,
+    pub confidence: f32,
+    pub fixed: bool,
+    pub pages: usize,
     pub status: String,
     pub goal: String,
     pub scene: String,
@@ -62,12 +67,15 @@ impl Session {
     pub fn start(mut cfg: AppConfig, db: Arc<Memory>, req: Request) -> Result<Arc<Self>> {
         game_name(&req.game)?;
         ensure!(
-            matches!(req.mode.as_str(), "demo" | "observe" | "play" | "learn"),
+            matches!(
+                req.mode.as_str(),
+                "demo" | "observe" | "play" | "learn" | "scan"
+            ),
             "Неизвестный режим"
         );
         ensure!(req.goal.len() <= 1024, "Слишком длинное задание");
         let demo = req.mode == "demo";
-        if req.mode != "play" {
+        if !matches!(req.mode.as_str(), "play" | "scan") {
             cfg.pad.dry_run = true
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -118,6 +126,54 @@ impl Session {
         });
         Ok(me)
     }
+    pub fn lock_context(&self, id: &str) -> Result<()> {
+        ensure!(
+            matches!(self.request.mode.as_str(), "play" | "demo"),
+            "Недоступно в этом режиме"
+        );
+        ensure!(
+            id.is_empty() || (id != "global" && valid_mode(id)),
+            "Проверь режим"
+        );
+        let _guard = self.gate.lock().unwrap();
+        self.epoch.fetch_add(1, SeqCst);
+        self.pad.release_all();
+        let mut r = self.report.lock().unwrap();
+        r.fixed = !id.is_empty();
+        r.context = id.to_owned();
+        r.confidence = 0.;
+        r.target = None;
+        Ok(())
+    }
+
+    // The first observation of a new layout never acts on the old prompt.
+    fn recognize(&self, epoch: u64, id: &str, confidence: f32) -> bool {
+        let _guard = self.gate.lock().unwrap();
+        if !self.allowed(epoch) {
+            return false;
+        }
+        let mut r = self.report.lock().unwrap();
+        if r.fixed {
+            return true;
+        }
+        let next = if valid_mode(id) && id != "global" && (0.8..=1.).contains(&confidence) {
+            id
+        } else {
+            ""
+        };
+        r.confidence = confidence.clamp(0., 1.);
+        if !next.is_empty() && r.context == next {
+            return true;
+        }
+        self.pad.release_all();
+        r.target = None;
+        if r.context != next {
+            r.context = next.to_owned();
+            self.epoch.fetch_add(1, SeqCst);
+        }
+        false
+    }
+
     pub fn halt(&self) {
         let _lock = self.gate.lock().unwrap();
         self.stop.store(true, SeqCst);
@@ -227,7 +283,7 @@ impl Session {
         epoch: u64,
         mut tracker: Option<Tracker>,
     ) -> Result<()> {
-        let (profile, _) = self.db.bindings(&self.request.game)?;
+        let profile = crate::controls::Profile::new();
         let moves = steps
             .iter()
             .map(|s| s.pad(&profile))
@@ -325,6 +381,13 @@ impl Session {
             }
             let epoch = self.epoch.load(SeqCst);
             let (scene, goal, action, keys, axes) = &scenes[i % scenes.len()];
+            {
+                let mut r = self.report.lock().unwrap();
+                if !r.fixed {
+                    r.context = if i % 4 == 3 { "vehicle" } else { "foot" }.into();
+                    r.confidence = 0.97;
+                }
+            }
             self.message("Наблюдение", scene);
             sleep(Duration::from_millis(self.request.delay.clamp(150, 3000))).await;
             if !self.allowed(epoch) {
@@ -356,7 +419,11 @@ impl Session {
     }
     async fn play(&self) -> Result<()> {
         let req = &self.request;
-        let learn = req.mode == "learn";
+        let scan = req.mode == "scan";
+        let learn = scan || req.mode == "learn";
+        let mut pages = Pages::default();
+        let mut scanned = std::collections::BTreeSet::new();
+        let mut pending: Option<(String, Action)> = None;
         let llm = Client::new(self.cfg.llm.clone())?;
         self.message("Сессия", "Ожидание окна Chiaki");
         let mut last = None;
@@ -386,16 +453,29 @@ impl Session {
                 sleep(Duration::from_millis(100)).await;
                 continue;
             }
-            let (binds, _) = self.db.bindings(&req.game)?;
+            let (active, pinned) = {
+                let r = self.report.lock().unwrap();
+                (r.context.clone(), r.fixed)
+            };
+            let manual = if pinned {
+                "Режим закреплён вручную. Используй только его."
+            } else {
+                ""
+            };
+            let layout = self.db.layout(&req.game)?;
+            let scope = layout.scope(if learn { "" } else { &active });
+            let binds = scope.buttons();
             let history = self
                 .db
                 .history(&req.game, 10)?
                 .into_iter()
                 .rev()
+                .filter(|n| n.kind != "Подсказка")
                 .map(|n| format!("{} {}", n.kind, n.text))
                 .collect::<Vec<_>>()
                 .join("\n");
             if generation != epoch {
+                pending = None;
                 generation = epoch;
                 stuck = 0;
                 prev = None;
@@ -409,17 +489,21 @@ impl Session {
             } else {
                 goal.as_str()
             };
-            let prompt = format!(
-                "Игра {}. Задание: {}. История:\n{}\nКадр почти неизменен {} шагов.",
-                req.game, task, history, stuck
-            );
+            let names = serde_json::to_string(&layout.modes)?;
+            let check = pending.as_ref().map(|(k, _)| k.as_str()).unwrap_or("нет");
+            let prompt = if learn {
+                format!("Игра {}. {task} Известные режимы {names}", req.game)
+            } else {
+                format!("Игра {}. Задание: {task}. Режимы {names}. Текущий режим: {active}. {manual} Проверить: {check}. История:\n{history}\nКадр почти неизменен {stuck} шагов.",req.game)
+            };
             let now = Instant::now();
             let res = llm
-                .plan(
+                .infer(
                     prompt,
                     &prep.base64_jpeg,
                     prep.subtitles_base64_jpeg.as_deref(),
                     &binds,
+                    learn,
                 )
                 .await;
             if !self.allowed(epoch) {
@@ -427,11 +511,14 @@ impl Session {
             }
             let Some(fresh) = self.latest() else { continue };
             let max_age = if learn {
-                10000
+                40000
             } else {
                 self.cfg.llm.motor_timeout_ms.clamp(200, 2500)
             };
             if frame.captured_at.elapsed().as_millis() > max_age as u128 {
+                if learn {
+                    anyhow::bail!("Страница устарела. Открой её повторно")
+                }
                 self.message("Пропуск", "Ответ устарел, ввод отменён");
                 continue;
             }
@@ -460,6 +547,9 @@ impl Session {
                     / 1024
             };
             if diff(&prep.luma_32x32, &newest.luma_32x32) > 36 {
+                if learn {
+                    anyhow::bail!("Экран сменился во время сканирования")
+                }
                 self.message("Пропуск", "Сцена изменилась");
                 continue;
             }
@@ -492,20 +582,118 @@ impl Session {
             if !self.allowed(epoch) {
                 continue;
             }
-            for b in out.learned {
-                if (0.9..=1.).contains(&b.confidence) {
-                    let p = crate::controls::Profile::from([(b.name.clone(), b.button.clone())]);
-                    if self.db.merge(&req.game, &p, "screen").is_ok() {
+            let confident = valid_mode(&out.context)
+                && out.context != "global"
+                && (0.8..=1.).contains(&out.confidence);
+            if learn && (!confident || !out.controls_page || out.confidence < 0.9) {
+                self.message(
+                    "Профиль",
+                    "Не распознана страница управления. Ввод остановлен",
+                );
+                break;
+            }
+            if scan {
+                let signatures = out
+                    .learned
+                    .iter()
+                    .filter(|b| b.confidence >= 0.9)
+                    .map(|b| (&b.name, &b.button))
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                if !scanned.insert(serde_json::to_string(&signatures)?) {
+                    self.message("Профиль", "Назначения повторяются. Сканирование завершено");
+                    break;
+                }
+            }
+            let ready = !learn && self.recognize(epoch, &out.context, out.confidence);
+            let fixed = self.report.lock().unwrap().fixed;
+            let detected = if fixed {
+                active.as_str()
+            } else {
+                out.context.as_str()
+            };
+            let mut accepted = 0;
+            let mut changed = 0;
+            if confident && detected == out.context {
+                if !layout.modes.contains_key(detected) {
+                    self.db.mode(&req.game, detected, "")?;
+                }
+                for b in &out.learned {
+                    let action = Action {
+                        button: b.button.clone(),
+                        timing: Timing {
+                            ms: b.ms,
+                            repeats: b.repeats,
+                        },
+                        ..Default::default()
+                    };
+                    if !(0.9..=1.).contains(&b.confidence)
+                        || mode_of(&b.name) != detected
+                        || action.check(&b.name).is_err()
+                    {
+                        continue;
+                    }
+                    accepted += 1;
+                    if self.db.save_action(&req.game, &b.name, &action, "screen")? {
+                        changed += 1;
                         self.message("Подсказка", &format!("{} → {}", b.name, b.button))
                     }
                 }
             }
             if learn {
-                self.message(
-                    "Профиль",
-                    "Страница прочитана. Проверьте назначения в разделе «Игры»",
-                );
-                break;
+                let nav = pages.visit(&out.page, &out.next, out.confidence, accepted);
+                {
+                    let mut r = self.report.lock().unwrap();
+                    r.context = out.context.clone();
+                    r.confidence = out.confidence;
+                    r.pages = pages.count();
+                }
+                self.message("Профиль",&format!("{detected} · прочитано {accepted}, обновлено {changed}. Сверь назначения в «Играх»"));
+                if !scan {
+                    break;
+                }
+                let Some(step) = nav else { break };
+                // Only a single allowlisted navigation button. Ignore model steps.
+                self.execute(&[step], epoch, None).await?;
+                sleep(Duration::from_millis(500)).await;
+                if !self.allowed(epoch) {
+                    break;
+                }
+                continue;
+            }
+            if !ready {
+                if confident {
+                    self.message("Режим", &format!("{detected} · проверяю следующий кадр"))
+                } else {
+                    self.message("Режим", "Не уверен в режиме. Кнопки отпущены")
+                }
+                if stuck >= 5 && self.allowed(epoch) {
+                    self.set_paused(true)
+                }
+                continue;
+            }
+            if !self.allowed(epoch) {
+                continue;
+            }
+            if let Some((key, action)) = pending.take() {
+                if confident
+                    && detected == out.context
+                    && self.db.evidence(&req.game, &key, &action, &out.effect)?
+                {
+                    self.message(
+                        "Проверка",
+                        &format!(
+                            "{key} · {}",
+                            if out.effect == "yes" {
+                                "виден результат"
+                            } else {
+                                "требует проверки"
+                            }
+                        ),
+                    );
+                }
+            }
+            if changed > 0 && stuck < 5 {
+                continue;
             }
             if out.done && !goal.is_empty() {
                 let _lock = self.gate.lock().unwrap();
@@ -519,7 +707,7 @@ impl Session {
             }
             if stuck >= 5 {
                 self.message("Пауза", "Нет прогресса. Проверьте управление и нажмите F8");
-                self.pause();
+                self.set_paused(true);
                 stuck = 0;
                 continue;
             }
@@ -528,20 +716,23 @@ impl Session {
                 {
                     continue;
                 }
+                let moves = match scope.compile(&out.steps) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.pad.release_all();
+                        self.message("Пропуск", &e.to_string());
+                        continue;
+                    }
+                };
                 self.message(
                     "Действие",
-                    &out.steps
-                        .iter()
-                        .map(describe)
-                        .collect::<Vec<_>>()
-                        .join(" → "),
+                    &moves.iter().map(describe).collect::<Vec<_>>().join(" → "),
                 );
-                self.execute(
-                    &out.steps,
-                    epoch,
-                    out.target.map(|xy| Tracker::new(&frame, xy)),
-                )
-                .await?;
+                self.execute(&moves, epoch, out.target.map(|xy| Tracker::new(&frame, xy)))
+                    .await?;
+                if self.allowed(epoch) && !self.cfg.pad.dry_run {
+                    pending = scope.single_action(&out.steps);
+                }
             }
             sleep(
                 Duration::from_millis(1000 / self.cfg.llm.motor_fps.clamp(1, 30) as u64)
@@ -671,4 +862,181 @@ async fn lost_feed_releases_held_trigger() {
         .unwrap()
         .unwrap();
     assert_eq!(s.pad.current_state(), PadState::neutral());
+}
+#[tokio::test]
+async fn layout_change_stops_the_previous_lease() {
+    let db = Arc::new(Memory::open(std::path::Path::new(":memory:")).unwrap());
+    let s = Session::start(
+        default_config(),
+        db,
+        Request {
+            mode: "demo".into(),
+            game: "Test".into(),
+            goal: "".into(),
+            delay: 3000,
+        },
+    )
+    .unwrap();
+    assert!(!s.recognize(0, "vehicle", 0.98));
+    let epoch = s.epoch.load(SeqCst);
+    assert!(s.recognize(epoch, "vehicle", 0.97));
+    s.pad.set_for(
+        PadState {
+            r2: 255,
+            ..PadState::neutral()
+        },
+        Duration::from_secs(1),
+    );
+    assert_eq!(s.pad.current_state().r2, 255);
+    assert!(!s.recognize(epoch, "foot", 0.93));
+    assert!(!s.allowed(epoch));
+    assert_eq!(s.pad.current_state(), PadState::neutral());
+    assert!(!s.recognize(s.epoch.load(SeqCst), "foot", 0.2));
+    assert!(s.report.lock().unwrap().context.is_empty());
+    s.lock_context("minigame.fishing").unwrap();
+    assert!(s.recognize(s.epoch.load(SeqCst), "vehicle", 0.95));
+    assert_eq!(s.report.lock().unwrap().context, "minigame.fishing");
+    s.halt();
+}
+
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // A fake camera, a loopback inference stub and a pad channel with no ViGEm driver.
+    async fn simulate(mode: &str, replies: Vec<Value>) -> (Arc<Session>, Vec<u32>, Vec<String>) {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cfg = default_config();
+        cfg.llm.base_url = format!("http://{}", server.local_addr().unwrap());
+        let (pad, mut rx) = ps5_pad::create_pad_channel(&cfg.pad);
+        let (tx, frames) = tokio::sync::watch::channel(None);
+        let s = Arc::new(Session {
+            cfg,
+            frame: Some(frames),
+            pad,
+            stop: Arc::new(AtomicBool::new(false)),
+            paused: AtomicBool::new(false),
+            task: Mutex::new("test".into()),
+            request: Request {
+                game: "Test".into(),
+                mode: mode.into(),
+                goal: "test".into(),
+                delay: 0,
+            },
+            report: Mutex::default(),
+            db: Arc::new(Memory::open(std::path::Path::new(":memory:")).unwrap()),
+            epoch: AtomicU64::new(0),
+            gate: Mutex::new(()),
+            vision: Mutex::default(),
+        });
+        let mock = tokio::spawn(async move {
+            let mut prompts = vec![];
+            for reply in replies {
+                let (mut sock, _) = server.accept().await.unwrap();
+                let mut bytes = vec![];
+                let mut buf = [0; 8192];
+                loop {
+                    let n = sock.read(&mut buf).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&buf[..n]);
+                    let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    if bytes.len() >= end + 4 + len {
+                        let req: Value = serde_json::from_slice(&bytes[end + 4..]).unwrap();
+                        prompts.push(
+                            req["messages"][1]["content"][0]["text"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned(),
+                        );
+                        break;
+                    }
+                }
+                let body =
+                    json!({"choices":[{"message":{"content":reply.to_string()}}]}).to_string();
+                sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+            }
+            prompts
+        });
+        let camera = tokio::spawn(async move {
+            loop {
+                if tx
+                    .send(Some(Arc::new(RawFrame {
+                        width: 160,
+                        height: 90,
+                        rgba: vec![128; 160 * 90 * 4],
+                        captured_at: Instant::now(),
+                    })))
+                    .is_err()
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(12)).await;
+            }
+        });
+        let mut buttons = vec![];
+        let run = s.play();
+        tokio::pin!(run);
+        let limit = sleep(Duration::from_secs(9));
+        tokio::pin!(limit);
+        loop {
+            tokio::select! {
+                _=&mut limit=>panic!("simulation timed out"),
+                _=rx.changed()=>{let b=rx.borrow_and_update().read().buttons;if b!=0{buttons.push(b)}},
+                r=&mut run=>{r.unwrap();break}
+            }
+        }
+        camera.abort();
+        let prompts = tokio::time::timeout(Duration::from_secs(1), mock)
+            .await
+            .unwrap()
+            .unwrap();
+        (s.clone(), buttons, prompts)
+    }
+    fn page(mode: &str, k: &str, b: &str, next: &str) -> Value {
+        json!({"scene":"page","goal":"scan","reason":"","result":"","done":false,"target":null,
+        "controls_page":true,"page":mode,"next":next,"context":mode,"confidence":0.97,
+        "steps":[{"keys":["cross"],"ms":90,"axes":[0,0,0,0],"triggers":[0,0]}],
+        "learned":[{"name":k,"button":b,"confidence":0.99}]})
+    }
+    #[tokio::test]
+    async fn scanner_limits_navigation_and_keeps_separate_categories() {
+        let one = page("foot", "foot.run", "cross", "r1");
+        let two = page("minigame.fishing", "minigame.fishing.cast", "r2", "cross");
+        let (s, buttons, _) = simulate("scan", vec![one.clone(), two]).await;
+        assert!(!buttons.is_empty());
+        assert!(buttons.iter().all(|b| *b == ps5_pad::buttons::R1));
+        assert_eq!(s.db.layout("Test").unwrap().modes.len(), 2);
+        let (_, buttons, _) = simulate("learn", vec![one]).await;
+        assert!(buttons.is_empty());
+    }
+    #[tokio::test]
+    async fn switching_and_verification_in_the_play_loop() {
+        let one = page("foot", "foot.run", "cross", "");
+        let mut two = page("vehicle", "vehicle.drive", "r2", "");
+        two["steps"][0]["keys"] = json!(["foot.run"]);
+        let mut three = two.clone();
+        three["steps"][0]["keys"] = json!(["vehicle.drive"]);
+        let mut end = three.clone();
+        end["effect"] = json!("yes");
+        end["done"] = json!(true);
+        let (s, buttons, prompts) = simulate("play", vec![one, two, three, end]).await;
+        assert!(!buttons.is_empty());
+        assert!(buttons.iter().all(|b| *b == ps5_pad::buttons::R2));
+        assert!(prompts[2].contains("vehicle.drive") && !prompts[2].contains("foot.run"));
+        assert_eq!(
+            s.db.layout("Test").unwrap().actions["vehicle.drive"].evidence,
+            "yes"
+        );
+    }
 }

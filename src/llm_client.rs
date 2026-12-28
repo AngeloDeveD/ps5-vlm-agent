@@ -9,6 +9,18 @@ use std::time::Duration;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Observation {
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub confidence: f32,
+    #[serde(default)]
+    pub effect: String,
+    #[serde(default)]
+    pub controls_page: bool,
+    #[serde(default)]
+    pub page: String,
+    #[serde(default)]
+    pub next: String,
     pub scene: String,
     pub goal: String,
     pub reason: String,
@@ -22,6 +34,10 @@ pub struct Observation {
 pub struct Binding {
     pub name: String,
     pub button: String,
+    #[serde(default)]
+    pub ms: u64,
+    #[serde(default)]
+    pub repeats: u64,
     pub confidence: f32,
 }
 
@@ -31,7 +47,7 @@ pub fn parse(text: &str) -> Result<Observation> {
         !o.goal.trim().is_empty()
             && !o.scene.trim().is_empty()
             && o.steps.len() <= 4
-            && o.learned.len() <= 12,
+            && o.learned.len() <= 32,
         "Неверный план"
     );
     if let Some(xy) = o.target {
@@ -111,6 +127,16 @@ impl Client {
         subtitle: Option<&str>,
         profile: &Profile,
     ) -> Result<Observation> {
+        self.infer(prompt, frame, subtitle, profile, false).await
+    }
+    pub async fn infer(
+        &self,
+        prompt: String,
+        frame: &str,
+        subtitle: Option<&str>,
+        profile: &Profile,
+        scan: bool,
+    ) -> Result<Observation> {
         PLAYERS.send_modify(|n| *n += 1);
         let _planning = Planning;
         let mut parts = vec![
@@ -119,12 +145,16 @@ impl Client {
         for b64 in std::iter::once(frame).chain(subtitle) {
             parts.push(json!({"type":"image_url","image_url":{"url":format!("data:image/jpeg;base64,{b64}")}}));
         }
-        let body = json!({"model":self.cfg.model,"messages":[{"role":"system","content":include_str!("../prompts/player.txt")},{"role":"user","content":parts}],
- "response_format":{"type":"json_object"},"temperature":0.2,"max_tokens":384,"cache_prompt":true});
+        let body = json!({"model":self.cfg.model,"messages":[{"role":"system","content":if scan{include_str!("../prompts/scan.txt")}else{include_str!("../prompts/player.txt")}},{"role":"user","content":parts}],
+ "response_format":{"type":"json_object"},"temperature":0.2,"max_tokens":if scan{1800}else{512},"cache_prompt":true});
         let answer: Value = self
             .http
             .post(format!("{}/v1/chat/completions", self.cfg.base_url))
-            .timeout(Duration::from_millis(self.cfg.consciousness_timeout_ms))
+            .timeout(Duration::from_millis(if scan {
+                40000
+            } else {
+                self.cfg.consciousness_timeout_ms
+            }))
             .json(&body)
             .send()
             .await?
